@@ -9,7 +9,7 @@ export const DARTS = [
   { tip: [4, 2], dir: [0.05, -0.1, 1], flight: [40, 180, 60] },     // Bull
 ];
 export const POS = [[-260, -330, 360], [260, -330, 360]];
-const timeline = [[0, 0, 5], [1, 0, 4], [2, 0, 4], [3, 0, 4], [3, 1, 1.5], [0, 0, 6]]; // [anzahl darts, hand, sekunden]
+const timeline = [[0, 0, 6], [1, 0, 4], [2, 0, 4], [3, 0, 4], [3, 1, 1.5], [0, 0, 6]]; // [anzahl darts, hand, sekunden]
 const cal = {};
 POS.forEach((pos, ci) => {
   const cam = makeCamera({ pos, w: W, h: H });

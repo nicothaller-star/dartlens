@@ -9,11 +9,25 @@ export class Detector {
   constructor({ w, h, Hi2b, sensitivity = 5 }) {
     this.w = w;
     this.h = h;
+    this.setSensitivity(sensitivity);
+    this.setH(Hi2b);
+    this.ref = null;
+    this.prev = null;
+    this.state = 'idle';
+    this.still = 0;
+    this.maxChange = 0;
+    this.seq = 0;
+    this.frames = 0;
+    this.lastMask = null;
+  }
+
+  // Abbildung Bild -> Scheibe setzen (auch später beim Nachführen, ohne das Referenzbild zu verlieren)
+  setH(Hi2b) {
+    const { w, h } = this;
     this.Hi2b = Hi2b;
     this.Hb2i = invert(Hi2b);
     const f = 0.78 * Math.max(w, h);
     this.cam = cameraPosition(this.Hb2i, f, w / 2, h / 2);
-    this.setSensitivity(sensitivity);
     // Bereich der Scheibe im Bild (etwas größer als der Doppelring)
     this.roi = new Uint8Array(w * h);
     let n = 0;
@@ -29,14 +43,6 @@ export class Detector {
     this.minArea = Math.max(12, n * 0.0003);
     this.maxArea = n * 0.07;
     this.handArea = n * 0.1;
-    this.ref = null;
-    this.prev = null;
-    this.state = 'idle';
-    this.still = 0;
-    this.maxChange = 0;
-    this.seq = 0;
-    this.frames = 0;
-    this.lastMask = null;
   }
 
   setSensitivity(s) {

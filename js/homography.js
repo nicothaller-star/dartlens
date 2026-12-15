@@ -73,3 +73,26 @@ export function cameraPosition(Hb2i, f, cx, cy) {
   ];
   return { x: C[0], y: C[1], z: C[2] };
 }
+
+// Homographie aus vielen Punktpaaren (normalisiert, kleinste Quadrate). Robuster als fromPoints bei vielen Punkten.
+export function fitHomography(src, dst) {
+  const norm = (pts) => {
+    let mx = 0, my = 0;
+    for (const p of pts) { mx += p.x; my += p.y; }
+    mx /= pts.length; my /= pts.length;
+    let d = 0;
+    for (const p of pts) d += Math.hypot(p.x - mx, p.y - my);
+    const s = Math.SQRT2 / (d / pts.length || 1);
+    return { T: [s, 0, -s * mx, 0, s, -s * my, 0, 0, 1], P: pts.map((p) => ({ x: (p.x - mx) * s, y: (p.y - my) * s })) };
+  };
+  const a = norm(src), b = norm(dst);
+  const Hn = fromPoints(a.P, b.P);
+  // H = Tb^-1 * Hn * Ta
+  return mul(mul(invert(b.T), Hn), a.T).map((v, i, arr) => v / arr[8]);
+}
+
+export function mul(A, B) {
+  const C = new Array(9).fill(0);
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) C[r * 3 + c] += A[r * 3 + k] * B[k * 3 + c];
+  return C;
+}

@@ -3,7 +3,6 @@ import { chromium } from '/tmp/npmw/node_modules/playwright-core/index.mjs';
 import fs from 'fs';
 import { DARTS } from './makevideo.mjs';
 import { scoreAt } from '../js/board.js';
-const cal = JSON.parse(fs.readFileSync('/tmp/calib.json'));
 const PEER = { host: 'localhost', port: 9000, path: '/myapp', secure: false };
 const URL = 'http://localhost:8080/';
 const exe = '/usr/bin/google-chrome';
@@ -25,13 +24,13 @@ for (const ci of [0, 1]) {
   const b = await chromium.launch({ executablePath: exe, args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=/tmp/cam${ci}.y4m`] });
   const p = await (await b.newContext({ viewport: { width: 844, height: 390 }, permissions: ['camera'] })).newPage();
   p.on('console', (m) => console.log(`[cam${ci}]`, m.text()));
-  await p.addInitScript(([peer, pts]) => { window.DARTLENS_PEER = peer; localStorage.setItem('dartlens-calib-v1', JSON.stringify({ pts, sens: 7 })); }, [PEER, cal[ci]]);
+  await p.addInitScript((peer) => { window.DARTLENS_PEER = peer; }, PEER);
   await p.goto(URL + '?raum=' + code);
   cams.push({ b, p });
 }
-for (const { p } of cams) { await p.waitForSelector('#cdone:not([disabled])', { timeout: 15000 }); }
+await cams[0].p.waitForFunction(() => /erkannt/.test(document.querySelector('#hint')?.textContent), null, { timeout: 15000 });
 await cams[0].p.screenshot({ path: '/tmp/s_cal0.png' });
-for (const { p } of cams) await p.click('#cdone');
+for (const { p } of cams) { await p.waitForFunction(() => /eingemessen/.test(document.querySelector('#hint')?.textContent), null, { timeout: 15000 }); console.log(await p.textContent('#hint')); }
 const t0 = Date.now();
 const log = [];
 while (Date.now() - t0 < 26000) {

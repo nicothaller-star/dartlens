@@ -1,11 +1,12 @@
-// Handy als Kamera: verbinden, Scheibe markieren, Darts erkennen und ans iPad senden.
+// Handy als Kamera: verbinden, Scheibe automatisch einmessen, Darts erkennen und ans iPad senden.
 import { joinRoom } from './net.js';
 import { Detector } from './detector.js';
-import { fromPoints, apply, invert } from './homography.js';
+import { fromPoints, apply, invert, mul } from './homography.js';
+import { autoCalibrate, refine } from './autocal.js';
 import { CALIB, R } from './board.js';
 
 const $ = (s) => document.querySelector(s);
-const STORE = 'dartlens-calib-v1';
+const STORE = 'dartlens-cam-v2';
 
 export function startCam(root, code) {
   root.innerHTML = `
@@ -13,12 +14,16 @@ export function startCam(root, code) {
     <div class="camhead"><strong>Kamera</strong> <span id="cst">Verbinde mit Raum ${code} …</span></div>
     <div class="stage"><canvas id="view"></canvas><canvas id="loupe" hidden></canvas></div>
     <p id="hint" class="hint"></p>
-    <div class="row" id="calbtns">
+    <div class="row" id="autobtns">
+      <button id="manual" class="ghost small">Von Hand markieren</button>
+    </div>
+    <div class="row" id="calbtns" hidden>
       <button id="cundo" class="ghost">Punkt zurück</button>
+      <button id="cauto" class="ghost">Wieder automatisch</button>
       <button id="cdone" class="primary" disabled>Fertig markiert</button>
     </div>
     <div class="row" id="runbtns" hidden>
-      <button id="recal" class="ghost">Neu markieren</button>
+      <button id="recal" class="ghost">Neu einmessen</button>
       <button id="rref" class="ghost">Scheibe neu aufnehmen</button>
       <label class="sens">Empfindlichkeit <input id="sens" type="range" min="1" max="10" value="7"></label>
     </div>
@@ -30,21 +35,23 @@ export function startCam(root, code) {
   const video = document.createElement('video');
   video.playsInline = true; video.muted = true; video.setAttribute('playsinline', '');
   const proc = document.createElement('canvas'), pctx = proc.getContext('2d', { willReadFrequently: true });
-  let pts = []; // Kalibrierpunkte, normiert 0..1
-  let mode = 'calib';
-  let det = null, last = null, fps = 0, frames = 0;
-  let net = null, connected = false;
+  const full = document.createElement('canvas'), fctx = full.getContext('2d', { willReadFrequently: true });
+  let mode = 'auto'; // auto | manual | run
+  let Hfull = null; // Scheibe (mm) -> Videobild (px)
+  let calInfo = null; // letzte automatische Messung (Punkte, Anzahl)
+  let pts = []; // nur für "von Hand": normierte Punkte
+  let det = null, last = null, fps = 0, frames = 0, autoTimer = null, trackTimer = null;
   const sens = $('#sens');
-  try { const s = JSON.parse(localStorage.getItem(STORE)); if (s && s.pts?.length === 4) { pts = s.pts; sens.value = s.sens || 7; } } catch { /* leer */ }
+  try { const s = JSON.parse(localStorage.getItem(STORE)); if (s?.sens) sens.value = s.sens; } catch { /* leer */ }
 
   const status = (t) => { $('#cst').textContent = t; };
-  net = joinRoom(code, {
-    onOpen: () => { connected = true; status(`Verbunden mit Raum ${code}`); net.send({ type: 'hello', name: navigator.userAgent.includes('iPhone') ? 'iPhone' : 'Handy' }); },
+  const net = joinRoom(code, {
+    onOpen: () => { status(`Verbunden mit Raum ${code}`); net.send({ type: 'hello' }); },
     onMsg: (m) => {
       if (m.type === 'reset' && det) det.reset();
       if (m.type === 'sens' && det) { det.setSensitivity(m.value); sens.value = m.value; }
     },
-    onClose: () => { connected = false; status('Verbindung getrennt. Seite neu laden.'); },
+    onClose: () => status('Verbindung getrennt. Seite neu laden.'),
     onError: (e) => status('Fehler: ' + (e.type || e.message || e)),
   });
 
@@ -53,14 +60,15 @@ export function startCam(root, code) {
     .then((stream) => { video.srcObject = stream; return video.play(); })
     .then(() => {
       const vw = video.videoWidth, vh = video.videoHeight;
+      full.width = vw; full.height = vh;
       const long = 480;
       proc.width = vw >= vh ? long : Math.round((long * vw) / vh);
       proc.height = vw >= vh ? Math.round((long * vh) / vw) : long;
       resize();
-      if (pts.length === 4) { setMode('calib'); updateHint(); } else setMode('calib');
+      setMode('auto');
       requestAnimationFrame(draw);
       setInterval(tick, 70);
-      setInterval(() => { net.send({ type: 'status', mode, change: det?.lastChange ?? 0, state: det?.state, fps }); fps = frames; frames = 0; }, 1000);
+      setInterval(() => { net.send({ type: 'status', mode, change: det?.lastChange ?? 0, state: det?.state, fps, points: calInfo?.used || 0 }); fps = frames; frames = 0; }, 1000);
       try { navigator.wakeLock?.request('screen'); } catch { /* egal */ }
     })
     .catch((e) => status('Kamera nicht verfügbar: ' + e.message));
@@ -68,7 +76,7 @@ export function startCam(root, code) {
   function resize() {
     const box = view.parentElement.getBoundingClientRect();
     const ar = video.videoWidth / video.videoHeight || 16 / 9;
-    const w = Math.min(box.width, (window.innerHeight * 0.62) * ar);
+    const w = Math.min(box.width, window.innerHeight * 0.62 * ar);
     view.width = Math.round(w * devicePixelRatio);
     view.height = Math.round((w / ar) * devicePixelRatio);
     view.style.width = w + 'px';
@@ -76,62 +84,120 @@ export function startCam(root, code) {
   }
   window.addEventListener('resize', resize);
 
+  function grabFull() {
+    fctx.drawImage(video, 0, 0, full.width, full.height);
+    return { data: fctx.getImageData(0, 0, full.width, full.height).data, w: full.width, h: full.height };
+  }
+
+  // Homographie vom Videobild auf die Verarbeitungsgröße umrechnen
+  function procHi2b() {
+    const S = [proc.width / full.width, 0, 0, 0, proc.height / full.height, 0, 0, 0, 1];
+    return invert(mul(S, Hfull));
+  }
+
   function setMode(m) {
     mode = m;
-    $('#calbtns').hidden = m !== 'calib';
+    clearTimeout(autoTimer);
+    clearInterval(trackTimer);
+    $('#autobtns').hidden = m !== 'auto';
+    $('#calbtns').hidden = m !== 'manual';
     $('#runbtns').hidden = m !== 'run';
     $('#maskview').hidden = m !== 'run';
+    if (m === 'auto') { Hfull = null; calInfo = null; tryAuto(); }
+    if (m === 'manual') { pts = []; Hfull = null; updateHint(); }
     if (m === 'run') {
-      const P = pts.map((p) => ({ x: p.x * proc.width, y: p.y * proc.height }));
-      det = new Detector({ w: proc.width, h: proc.height, Hi2b: fromPoints(P, CALIB), sensitivity: +sens.value });
-      localStorage.setItem(STORE, JSON.stringify({ pts, sens: +sens.value }));
-      $('#hint').textContent = 'Läuft. Wirf einfach. Neue Darts werden markiert und ans iPad geschickt.';
+      det = new Detector({ w: proc.width, h: proc.height, Hi2b: procHi2b(), sensitivity: +sens.value });
+      $('#hint').textContent = calInfo
+        ? `Scheibe an ${calInfo.used} Punkten eingemessen. Wirf einfach, neue Darts werden erkannt.`
+        : 'Läuft. Wirf einfach, neue Darts werden erkannt.';
+      trackTimer = setInterval(track, 12000);
     }
-    updateHint();
+  }
+
+  // Automatisch einmessen, bis es klappt
+  function tryAuto() {
+    if (mode !== 'auto') return;
+    let r;
+    try { r = autoCalibrate(grabFull()); } catch (e) { r = { ok: false, why: e.message }; }
+    if (r.ok) {
+      Hfull = r.H;
+      calInfo = { used: r.used, total: r.total, points: r.points, err: r.err, t: Date.now() };
+      $('#hint').textContent = `Scheibe erkannt: ${r.used} Messpunkte, Abweichung ${r.err.toFixed(1)} Pixel. Startet gleich …`;
+      autoTimer = setTimeout(() => mode === 'auto' && setMode('run'), 1800);
+      return;
+    }
+    calInfo = r.points ? { used: r.used, points: r.points, t: Date.now() } : null;
+    Hfull = r.H || null;
+    $('#hint').innerHTML = `Suche die Scheibe … <span class="mute">(${r.why || 'noch nicht sicher'})</span><br>Tipp: Die ganze Scheibe muss im Bild sein. Das Handy nicht zu flach neben die Scheibe stellen, eher schräg von vorne.`;
+    autoTimer = setTimeout(tryAuto, 1500);
+  }
+
+  // Laufend nachführen: falls das Handy leicht verrutscht ist, neu einpassen
+  function track() {
+    if (mode !== 'run' || !det || det.state !== 'idle') return;
+    let r;
+    try { r = refine(grabFull(), Hfull, [4, 2.5, 1.6]); } catch { return; }
+    if (!r || r.used < r.total * 0.5 || r.err > 1.3) return;
+    // wie weit hat sich die Abbildung bewegt?
+    let shift = 0;
+    for (const [x, y] of [[0, 0], [170, 0], [-170, 0], [0, 170], [0, -170]]) {
+      const a = apply(Hfull, x, y), b = apply(r.H, x, y); shift = Math.max(shift, Math.hypot(a.x - b.x, a.y - b.y));
+    }
+    Hfull = r.H;
+    calInfo = { used: r.used, total: r.total, points: r.points, err: r.err, t: Date.now() };
+    if (shift > 1.5) { det = new Detector({ w: proc.width, h: proc.height, Hi2b: procHi2b(), sensitivity: +sens.value }); status('Handy hat sich bewegt, neu eingemessen'); }
+    else det.setH(procHi2b());
   }
 
   function updateHint() {
-    if (mode !== 'calib') return;
+    if (mode !== 'manual') return;
     $('#cdone').disabled = pts.length < 4;
     $('#hint').innerHTML = pts.length < 4
       ? `Tippe auf den <b>äußeren Rand des Doppelrings</b> genau in der Mitte vom Feld <b>${CALIB[pts.length].label}</b> (${pts.length + 1} von 4).`
-      : 'Prüfe, ob die gelben Linien auf den Drähten liegen. Punkte kannst du verschieben (Finger auf den Punkt, dann ziehen).';
+      : 'Prüfe, ob die Linien auf den Drähten liegen. Punkte kannst du verschieben.';
   }
 
-  // Zeichnen: Video + Markierungen
+  // Zeichnen: Video + Board-Modell + Messpunkte
   function draw() {
-    const W = view.width, H = view.height;
+    const W = view.width, H = view.height, k = W / full.width, dpr = devicePixelRatio;
     vctx.drawImage(video, 0, 0, W, H);
-    const s = W / proc.width;
-    if (pts.length) {
-      vctx.fillStyle = '#ffd400';
-      vctx.strokeStyle = '#ffd400';
-      vctx.lineWidth = 2 * devicePixelRatio;
-      pts.forEach((p, i) => {
-        vctx.beginPath(); vctx.arc(p.x * W, p.y * H, 7 * devicePixelRatio, 0, 7); vctx.stroke();
-        vctx.font = `${14 * devicePixelRatio}px sans-serif`;
-        vctx.fillText(CALIB[i].label, p.x * W + 10 * devicePixelRatio, p.y * H - 10 * devicePixelRatio);
-      });
-    }
-    if (pts.length === 4) {
-      const Hb2i = invert(fromPoints(pts.map((p) => ({ x: p.x * W, y: p.y * H })), CALIB));
-      vctx.strokeStyle = 'rgba(255,212,0,.85)';
-      vctx.lineWidth = 1 * devicePixelRatio;
+    let Hd = null;
+    if (Hfull) Hd = mul([k, 0, 0, 0, k, 0, 0, 0, 1], Hfull);
+    else if (mode === 'manual' && pts.length === 4) Hd = fromPoints(CALIB, pts.map((p) => ({ x: p.x * W, y: p.y * H })));
+    if (Hd) {
+      vctx.strokeStyle = mode === 'run' ? 'rgba(255,212,0,.45)' : 'rgba(255,212,0,.9)';
+      vctx.lineWidth = dpr;
       for (const r of [R.bullOut, R.tripleIn, R.tripleOut, R.doubleIn, R.doubleOut]) {
         vctx.beginPath();
-        for (let a = 0; a <= 64; a++) { const q = apply(Hb2i, r * Math.sin((a / 64) * 6.2832), r * Math.cos((a / 64) * 6.2832)); a ? vctx.lineTo(q.x, q.y) : vctx.moveTo(q.x, q.y); }
+        for (let a = 0; a <= 72; a++) { const q = apply(Hd, r * Math.sin((a / 72) * 6.2832), r * Math.cos((a / 72) * 6.2832)); a ? vctx.lineTo(q.x, q.y) : vctx.moveTo(q.x, q.y); }
         vctx.stroke();
       }
       for (let i = 0; i < 20; i++) {
         const a = ((i * 18 - 9) * Math.PI) / 180;
-        const p1 = apply(Hb2i, R.bullOut * Math.sin(a), R.bullOut * Math.cos(a)), p2 = apply(Hb2i, R.doubleOut * Math.sin(a), R.doubleOut * Math.cos(a));
+        const p1 = apply(Hd, R.bullOut * Math.sin(a), R.bullOut * Math.cos(a)), p2 = apply(Hd, R.doubleOut * Math.sin(a), R.doubleOut * Math.cos(a));
         vctx.beginPath(); vctx.moveTo(p1.x, p1.y); vctx.lineTo(p2.x, p2.y); vctx.stroke();
       }
+      const t = apply(Hd, 0, 192);
+      vctx.fillStyle = '#ffd400'; vctx.font = `bold ${14 * dpr}px sans-serif`; vctx.textAlign = 'center';
+      vctx.fillText('20', t.x, t.y);
+    }
+    // Messpunkte kurz anzeigen
+    if (calInfo?.points && Date.now() - calInfo.t < (mode === 'run' ? 2500 : 60000)) {
+      vctx.fillStyle = mode === 'auto' && !Hfull ? '#ff6b5e' : '#3dff8a';
+      for (const p of calInfo.points) vctx.fillRect(p.x * k - dpr, p.y * k - dpr, 2 * dpr, 2 * dpr);
+    }
+    if (mode === 'manual') {
+      vctx.strokeStyle = '#ffd400'; vctx.fillStyle = '#ffd400'; vctx.lineWidth = 2 * dpr;
+      pts.forEach((p, i) => {
+        vctx.beginPath(); vctx.arc(p.x * W, p.y * H, 7 * dpr, 0, 7); vctx.stroke();
+        vctx.font = `${14 * dpr}px sans-serif`; vctx.fillText(CALIB[i].label, p.x * W + 12 * dpr, p.y * H - 10 * dpr);
+      });
     }
     if (mode === 'run' && last && Date.now() - last.t < 4000) {
-      vctx.strokeStyle = '#00e5ff'; vctx.lineWidth = 3 * devicePixelRatio;
+      const s = W / proc.width;
+      vctx.strokeStyle = '#00e5ff'; vctx.lineWidth = 3 * dpr;
       vctx.beginPath(); vctx.moveTo(last.tipImg.x * s, last.tipImg.y * s); vctx.lineTo(last.endImg.x * s, last.endImg.y * s); vctx.stroke();
-      vctx.fillStyle = '#00e5ff'; vctx.beginPath(); vctx.arc(last.tipImg.x * s, last.tipImg.y * s, 6 * devicePixelRatio, 0, 7); vctx.fill();
+      vctx.fillStyle = '#00e5ff'; vctx.beginPath(); vctx.arc(last.tipImg.x * s, last.tipImg.y * s, 6 * dpr, 0, 7); vctx.fill();
     }
     requestAnimationFrame(draw);
   }
@@ -160,21 +226,20 @@ export function startCam(root, code) {
     ctx.putImageData(im, 0, 0);
   }
 
-  // Antippen und Verschieben der Kalibrierpunkte
+  // Von Hand: Antippen und Verschieben der 4 Punkte (Notlösung)
   let drag = -1, lastP = null;
-  const rel = (e) => { const r = view.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height, px: e.clientX - r.left, py: e.clientY - r.top, r }; };
+  const rel = (e) => { const r = view.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height, r }; };
   view.addEventListener('pointerdown', (e) => {
-    if (mode !== 'calib') return;
+    if (mode !== 'manual') return;
     const p = rel(e);
     let best = -1, bd = 36;
     pts.forEach((q, i) => { const d = Math.hypot((q.x - p.x) * p.r.width, (q.y - p.y) * p.r.height); if (d < bd) { bd = d; best = i; } });
-    if (best >= 0) { drag = best; lastP = p; view.setPointerCapture(e.pointerId); showLoupe(); return; }
-    if (pts.length < 4) { pts.push({ x: p.x, y: p.y }); drag = pts.length - 1; lastP = p; view.setPointerCapture(e.pointerId); showLoupe(); updateHint(); }
+    if (best < 0 && pts.length < 4) { pts.push({ x: p.x, y: p.y }); best = pts.length - 1; updateHint(); }
+    if (best >= 0) { drag = best; lastP = p; view.setPointerCapture(e.pointerId); showLoupe(); }
   });
   view.addEventListener('pointermove', (e) => {
     if (drag < 0) return;
     const p = rel(e);
-    // Langsamer als der Finger, damit man genau zielen kann
     pts[drag].x += (p.x - lastP.x) * 0.35;
     pts[drag].y += (p.y - lastP.y) * 0.35;
     lastP = p;
@@ -190,7 +255,7 @@ export function startCam(root, code) {
     const S = 150; loupe.width = S * devicePixelRatio; loupe.height = S * devicePixelRatio;
     loupe.style.width = loupe.style.height = S + 'px';
     const q = pts[drag];
-    const zoom = 4, src = (S / zoom) * (video.videoWidth / view.clientWidth);
+    const src = (S / 4) * (video.videoWidth / view.clientWidth);
     lctx.imageSmoothingEnabled = false;
     lctx.drawImage(video, q.x * video.videoWidth - src / 2, q.y * video.videoHeight - src / 2, src, src, 0, 0, loupe.width, loupe.height);
     lctx.strokeStyle = '#ffd400'; lctx.lineWidth = 2;
@@ -198,9 +263,19 @@ export function startCam(root, code) {
     lctx.beginPath(); lctx.moveTo(c - 14, c); lctx.lineTo(c + 14, c); lctx.moveTo(c, c - 14); lctx.lineTo(c, c + 14); lctx.stroke();
   }
 
+  $('#manual').onclick = () => setMode('manual');
+  $('#cauto').onclick = () => setMode('auto');
   $('#cundo').onclick = () => { pts.pop(); updateHint(); };
-  $('#cdone').onclick = () => setMode('run');
-  $('#recal').onclick = () => { det = null; setMode('calib'); };
+  $('#cdone').onclick = () => {
+    // 4 Punkte als Start, dann automatisch an allen Kanten nachschärfen
+    const H4 = fromPoints(CALIB, pts.map((p) => ({ x: p.x * full.width, y: p.y * full.height })));
+    let r = null;
+    try { r = refine(grabFull(), H4, [8, 5, 3, 2, 1.6]); } catch { /* egal */ }
+    Hfull = r && r.used > r.total * 0.4 ? r.H : H4;
+    calInfo = r ? { used: r.used, total: r.total, points: r.points, err: r.err, t: Date.now() } : null;
+    setMode('run');
+  };
+  $('#recal').onclick = () => { det = null; setMode('auto'); };
   $('#rref').onclick = () => det && det.reset();
-  sens.oninput = () => { if (det) det.setSensitivity(+sens.value); localStorage.setItem(STORE, JSON.stringify({ pts, sens: +sens.value })); };
+  sens.oninput = () => { if (det) det.setSensitivity(+sens.value); localStorage.setItem(STORE, JSON.stringify({ sens: +sens.value })); };
 }
