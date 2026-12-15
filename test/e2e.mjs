@@ -9,7 +9,11 @@ const exe = '/usr/bin/google-chrome';
 const hostB = await chromium.launch({ executablePath: exe, args: ['--no-sandbox'] });
 const host = await (await hostB.newContext({ viewport: { width: 1180, height: 820 } })).newPage();
 host.on('console', (m) => console.log('[host]', m.text()));
-await host.addInitScript((p) => { window.DARTLENS_PEER = p; }, PEER);
+await host.addInitScript((p) => {
+  window.DARTLENS_PEER = p; window.__said = [];
+  const fake = { speak(u) { window.__said.push(u.text.trim() + (u.voice ? '' : '')); }, cancel() {}, getVoices() { return []; }, addEventListener() {} };
+  Object.defineProperty(window, 'speechSynthesis', { value: fake, configurable: true });
+}, PEER);
 await host.goto(URL);
 await host.screenshot({ path: '/tmp/s_start.png' });
 await host.click('#asHost');
@@ -18,6 +22,8 @@ const code = await host.textContent('#roomcode');
 console.log('Raum', code);
 await host.screenshot({ path: '/tmp/s_qr.png' });
 await host.click('#qrclose');
+await host.click('#addp');
+await host.screenshot({ path: '/tmp/s_setup.png' });
 await host.click('#go');
 const cams = [];
 for (const ci of [0, 1]) {
@@ -43,4 +49,5 @@ console.log(log.join('\n'));
 console.log('Erwartet:', DARTS.map((d) => scoreAt(d.tip[0], d.tip[1]).label).join(' '));
 console.log(await host.evaluate(() => document.querySelector('#dbg')?.innerText));
 await host.screenshot({ path: '/tmp/s_host_end.png' });
+console.log('Caller:', JSON.stringify(await host.evaluate(() => window.__said)));
 process.exit(0);

@@ -5,6 +5,7 @@ import { fuse } from './detector.js';
 import { scoreAt } from './board.js';
 import { boardSVG, svgPoint, drawMarks } from './boardsvg.js';
 import { X01, checkout } from './game.js';
+import { call, settings as cs, save as csave, voiceList } from './caller.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -29,6 +30,7 @@ export function startHost(root) {
       <div class="brand">DartLens</div>
       <div class="room">Raum <b id="roomcode">…</b></div>
       <div id="camchips" class="chips"></div>
+      <button id="mute" class="ghost small"></button>
       <button id="qrbtn" class="ghost">Kamera verbinden</button>
     </header>
     <div id="qrpanel" class="qrpanel" hidden>
@@ -39,6 +41,9 @@ export function startHost(root) {
     <main id="hostmain"></main>
   </section>`;
   $('#qrbtn').onclick = () => { $('#qrpanel').hidden = false; };
+  const muteLabel = () => { $('#mute').textContent = cs.on ? 'Caller an' : 'Caller aus'; $('#mute').setAttribute('aria-pressed', String(cs.on)); };
+  muteLabel();
+  $('#mute').onclick = () => { cs.on = !cs.on; csave(); muteLabel(); if (!game) renderSetup(); };
   $('#qrclose').onclick = () => { $('#qrpanel').hidden = true; };
   renderSetup();
 
@@ -90,8 +95,9 @@ export function startHost(root) {
     debug.unshift({ t: new Date().toLocaleTimeString(), evs, hit });
     debug = debug.slice(0, 30);
     if (game && game.state === 'throw') {
-      game.add({ ...scoreAt(hit.x, hit.y), x: hit.x, y: hit.y, cam: true, method: hit.method });
-      afterThrow();
+      const h = { ...scoreAt(hit.x, hit.y), x: hit.x, y: hit.y, cam: true, method: hit.method };
+      game.add(h);
+      afterThrow(h);
     }
   }
 
@@ -110,18 +116,17 @@ export function startHost(root) {
     sel = -1;
     net.broadcast({ type: 'reset' });
     renderGame();
-    say(`${game.player.name}, noch ${game.player.score}`);
+    const rest = game.player.score;
+    if (checkout(rest)) call.require(game.player.name, rest);
+    else if (game.players.length > 1) call.next(game.player.name);
   }
 
-  function afterThrow() {
+  function afterThrow(hit) {
     renderGame();
-    if (game.state === 'won') { say(`Game shot! ${game.player.name} gewinnt.`); return; }
-    if (game.bust) { say('Bust'); return; }
-    if (game.state === 'pull') say(String(game.turnSum()));
-  }
-
-  function say(t) {
-    try { const u = new SpeechSynthesisUtterance(t); u.lang = 'de-DE'; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch { /* egal */ }
+    if (game.state === 'won') { call.gameShot(game.player.name); return; }
+    if (game.bust) { call.bust(); return; }
+    if (game.state === 'pull') call.score(game.turnSum());
+    else if (hit) call.dart(hit);
   }
 
   // Spiel einrichten
@@ -138,6 +143,14 @@ export function startHost(root) {
       </div>
       <div class="field"><span>Spieler</span><div id="plist"></div></div>
       <button id="addp" class="ghost">Spieler hinzufügen</button>
+      <div class="field"><span>Caller</span>
+        <div class="seg" id="clang"><button data-v="en" class="${cs.on && cs.lang === 'en' ? 'on' : ''}">Englisch (TV)</button><button data-v="de" class="${cs.on && cs.lang === 'de' ? 'on' : ''}">Deutsch</button><button data-v="off" class="${!cs.on ? 'on' : ''}">Aus</button></div>
+        <div class="crow" ${cs.on ? '' : 'hidden'}>
+          <select id="cvoice" aria-label="Stimme"></select>
+          <label class="check"><input type="checkbox" id="cdart" ${cs.perDart ? 'checked' : ''}> Jeden Dart ansagen</label>
+          <button id="ctest" class="ghost small">Probe hören</button>
+        </div>
+      </div>
       <button id="go" class="primary big">Spiel starten</button>
     </div>`;
     const plist = () => {
@@ -150,12 +163,29 @@ export function startHost(root) {
     $('#addp').onclick = () => { setup.players.push('Spieler ' + (setup.players.length + 1)); plist(); };
     $('#mode').onclick = (e) => { if (e.target.dataset.v) { setup.start = +e.target.dataset.v; renderSetup(); } };
     $('#out').onclick = (e) => { if (e.target.dataset.v) { setup.doubleOut = e.target.dataset.v === '1'; renderSetup(); } };
+    const fillVoices = () => {
+      const list = voiceList();
+      $('#cvoice').innerHTML = list.length
+        ? list.map((v) => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === cs.voice ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')
+        : '<option value="">Standardstimme</option>';
+    };
+    fillVoices();
+    speechSynthesis?.addEventListener?.('voiceschanged', fillVoices);
+    $('#clang').onclick = (e) => {
+      const v = e.target.dataset.v; if (!v) return;
+      if (v === 'off') cs.on = false; else { cs.on = true; if (cs.lang !== v) { cs.lang = v; cs.voice = ''; } }
+      csave(); renderSetup();
+    };
+    $('#cvoice').onchange = (e) => { cs.voice = e.target.value; csave(); call.test(); };
+    $('#cdart').onchange = (e) => { cs.perDart = e.target.checked; csave(); };
+    $('#ctest').onclick = () => call.test();
     $('#go').onclick = () => {
       setup.players = setup.players.map((p, i) => p.trim() || 'Spieler ' + (i + 1));
       localStorage.setItem('dartlens-setup', JSON.stringify(setup));
       game = new X01(setup);
       net.broadcast({ type: 'reset' });
-      say(`Game on. ${game.player.name}, ${game.start}`);
+      call.unlock();
+      call.gameOn(game.player.name);
       renderGame(true);
     };
   }
@@ -184,13 +214,12 @@ export function startHost(root) {
         const p = svgPoint(svg, e);
         const hit = { ...scoreAt(p.x, p.y), x: p.x, y: p.y };
         if (sel >= 0) { game.replace(sel, hit); sel = -1; afterThrow(); }
-        else if (game.state === 'throw') { game.add(hit); afterThrow(); }
+        else if (game.state === 'throw') { game.add(hit); afterThrow(hit); }
       });
       $('#turn').onclick = (e) => { const i = e.target.closest('[data-i]')?.dataset.i; if (i != null) { sel = sel === +i ? -1 : +i; renderGame(); } };
       $('#miss').onclick = () => {
         const hit = { value: 0, mult: 0, base: 0, label: 'Miss' };
-        if (sel >= 0) { game.replace(sel, hit); sel = -1; } else if (game.state === 'throw') game.add(hit);
-        afterThrow();
+        if (sel >= 0) { game.replace(sel, hit); sel = -1; afterThrow(); } else if (game.state === 'throw') { game.add(hit); afterThrow(hit); }
       };
       $('#undo').onclick = () => { game.undo(); sel = -1; renderGame(); };
       $('#next').onclick = () => nextTurn();
