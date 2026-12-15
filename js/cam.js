@@ -51,8 +51,8 @@ export function startCam(root, code) {
       if (m.type === 'reset' && det) det.reset();
       if (m.type === 'sens' && det) { det.setSensitivity(m.value); sens.value = m.value; }
     },
-    onClose: () => status('Verbindung getrennt. Seite neu laden.'),
-    onError: (e) => status('Fehler: ' + (e.type || e.message || e)),
+    onClose: () => status('Verbindung weg, verbinde neu …'),
+    onError: (e) => status(e.type === 'peer-unavailable' ? `Raum ${code} nicht gefunden, versuche weiter …` : 'Verbindungsproblem, versuche weiter …'),
   });
 
   navigator.mediaDevices

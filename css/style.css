@@ -101,3 +101,4 @@ select{font:inherit;font-size:16px;background:#0b110e;color:var(--ink);border:1p
 .checkout .col{display:block;color:#e8d47a;font-size:14px;font-weight:600}
 .cor{display:flex;gap:8px;margin-top:6px;flex-wrap:wrap}
 .cor b{font:700 34px/1 'Barlow Condensed',sans-serif;background:var(--accent);color:#1a1a1a;border-radius:10px;padding:6px 14px}
+.chip.bad{border-color:#8a2b22;color:#ff8a7e}

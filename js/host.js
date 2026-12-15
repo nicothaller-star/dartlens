@@ -12,14 +12,19 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 
 export function startHost(root) {
   const cams = new Map(); // id -> {name, n, status, last}
+  let camCount = 0;
   let code = null, game = null, sel = -1, pending = null, lastTakeout = 0, debug = [], lastLines = null;
   let setup = { players: ['Spieler 1'], start: 501, doubleOut: true };
   try { Object.assign(setup, JSON.parse(localStorage.getItem('dartlens-setup')) || {}); } catch { /* leer */ }
 
   const net = hostRoom({
     onReady: (c) => { code = c; renderRoom(); },
-    onCam: (id) => { cams.set(id, { n: cams.size + 1, status: null }); renderCams(); },
-    onClose: (id) => { cams.delete(id); renderCams(); },
+    onCam: (id) => {
+      const c = cams.get(id);
+      if (c) { c.online = true; c.seen = Date.now(); } else cams.set(id, { n: ++camCount, status: null, online: true, seen: Date.now() });
+      renderCams();
+    },
+    onClose: (id) => { const c = cams.get(id); if (c) { c.online = false; renderCams(); } },
     onMsg,
     onError: (e) => { $('#roomcode').textContent = 'Fehler: ' + (e.type || e.message); },
   });
@@ -40,6 +45,11 @@ export function startHost(root) {
     </div>
     <main id="hostmain"></main>
   </section>`;
+  setInterval(() => {
+    let changed = false;
+    for (const c of cams.values()) if (c.online && Date.now() - c.seen > 5000) { c.online = false; changed = true; }
+    if (changed) renderCams();
+  }, 1000);
   $('#qrbtn').onclick = () => { $('#qrpanel').hidden = false; };
   const muteLabel = () => { $('#mute').textContent = cs.on ? 'Caller an' : 'Caller aus'; $('#mute').setAttribute('aria-pressed', String(cs.on)); };
   muteLabel();
@@ -63,14 +73,17 @@ export function startHost(root) {
     $('#camchips').innerHTML = cams.size
       ? [...cams.values()].map((c) => {
         const s = c.status;
+        if (!c.online) return `<span class="chip bad">Kamera ${c.n}: getrennt, verbindet neu …</span>`;
         const ok = s && s.mode === 'run';
-        return `<span class="chip ${ok ? 'ok' : 'wait'}">Kamera ${c.n}: ${ok ? (s.fps || 0) * 1 + ' Bilder/s' : 'markiert Scheibe'}</span>`;
+        return `<span class="chip ${ok ? 'ok' : 'wait'}">Kamera ${c.n}: ${ok ? (s.fps || 0) * 1 + ' Bilder/s' : 'misst Scheibe ein'}</span>`;
       }).join('')
       : '<span class="chip off">Keine Kamera</span>';
   }
 
   function onMsg(id, m) {
     const c = cams.get(id); if (!c) return;
+    c.seen = Date.now();
+    if (!c.online) c.online = true;
     if (m.type === 'status') { c.status = m; renderCams(); return; }
     if (m.type === 'dart') { addCamDart(id, m); return; }
     if (m.type === 'takeout') { takeout(); }
@@ -81,7 +94,7 @@ export function startHost(root) {
     if (pending && pending.evs.has(id)) resolve();
     if (!pending) pending = { evs: new Map(), timer: setTimeout(resolve, 1500) };
     pending.evs.set(id, ev);
-    const running = [...cams.values()].filter((c) => c.status?.mode === 'run').length;
+    const running = [...cams.values()].filter((c) => c.online && c.status?.mode === 'run').length;
     if (pending.evs.size >= running) resolve();
   }
 
@@ -153,6 +166,7 @@ export function startHost(root) {
         </div>
       </div>
       <button id="go" class="primary big">Spiel starten</button>
+      ${loadGame() ? '<button id="resume" class="ghost big">Letztes Spiel fortsetzen</button>' : ''}
     </div>`;
     const plist = () => {
       $('#plist').innerHTML = setup.players.map((p, i) => `<div class="prow"><input data-i="${i}" value="${esc(p)}" aria-label="Name Spieler ${i + 1}">${setup.players.length > 1 ? `<button data-del="${i}" class="ghost small">Entfernen</button>` : ''}</div>`).join('');
@@ -180,6 +194,15 @@ export function startHost(root) {
     $('#cvoice').onchange = (e) => { cs.voice = e.target.value; csave(); call.test(); };
     $('#cdart').onchange = (e) => { cs.perDart = e.target.checked; csave(); };
     $('#ctest').onclick = () => call.test();
+    if ($('#resume')) $('#resume').onclick = () => {
+      const d = loadGame(); if (!d) return;
+      setup = d.setup;
+      game = Object.assign(new X01(setup), d.g);
+      call.unlock();
+      net.broadcast({ type: 'reset' });
+      renderGame(true);
+      call.next(game.player.name);
+    };
     $('#go').onclick = () => {
       setup.players = setup.players.map((p, i) => p.trim() || 'Spieler ' + (i + 1));
       localStorage.setItem('dartlens-setup', JSON.stringify(setup));
@@ -191,7 +214,23 @@ export function startHost(root) {
     };
   }
 
+  // Spielstand sichern, damit nach dem Neuladen des iPads weitergespielt werden kann
+  function saveGame() {
+    try {
+      if (game && game.state !== 'won') localStorage.setItem('dartlens-game', JSON.stringify({ t: Date.now(), setup, g: game }));
+      else localStorage.removeItem('dartlens-game');
+    } catch { /* egal */ }
+  }
+  function loadGame() {
+    try {
+      const d = JSON.parse(localStorage.getItem('dartlens-game'));
+      if (!d || Date.now() - d.t > 6 * 3600e3) return null;
+      return d;
+    } catch { return null; }
+  }
+
   function renderGame(first) {
+    saveGame();
     if (first || !$('#gboard')) {
       $('#hostmain').innerHTML = `
       <div class="game">
@@ -225,7 +264,7 @@ export function startHost(root) {
       };
       $('#undo').onclick = () => { game.undo(); sel = -1; renderGame(); };
       $('#next').onclick = () => nextTurn();
-      $('#newgame').onclick = () => renderSetup();
+      $('#newgame').onclick = () => { game = null; saveGame(); renderSetup(); };
     }
     const g = game;
     $('#players').innerHTML = g.players.map((p, i) => {
