@@ -91,22 +91,30 @@ export class X01 {
   average(p) { return p.darts ? ((p.points / p.darts) * 3).toFixed(1) : '0.0'; }
 }
 
-// Einfacher Checkout-Vorschlag (bis 170)
-const DOUBLES = Array.from({ length: 20 }, (_, i) => ({ v: (i + 1) * 2, l: 'D' + (i + 1) })).concat([{ v: 50, l: 'Bull' }]);
-const ALL = [];
-for (let b = 20; b >= 1; b--) { ALL.push({ v: b * 3, l: 'T' + b }); }
-for (let b = 20; b >= 1; b--) { ALL.push({ v: b, l: String(b) }); }
-ALL.push({ v: 25, l: '25' }, { v: 50, l: 'Bull' });
-for (let b = 20; b >= 1; b--) ALL.push({ v: b * 2, l: 'D' + b });
+// Checkout-Vorschlag: sucht den Weg mit den wenigsten Darts und den beliebtesten Zielen
+// (Treble 20/19/18 zum Stellen, am Ende D16, D20, D8 bevorzugt, Bull nur wenn nötig).
+const SETUP = [];
+for (let b = 20; b >= 1; b--) SETUP.push({ v: b * 3, l: 'T' + b, c: (20 - b) * 1 });
+for (let b = 20; b >= 1; b--) SETUP.push({ v: b, l: String(b), c: 3 + (20 - b) * 0.5 });
+SETUP.push({ v: 25, l: '25', c: 9 }, { v: 50, l: 'Bull', c: 12 });
+for (let b = 20; b >= 1; b--) SETUP.push({ v: b * 2, l: 'D' + b, c: 8 + (20 - b) * 0.5 });
+const DRANK = { 16: 0, 20: 0, 8: 1, 18: 2, 12: 2, 10: 2, 4: 3, 2: 3, 6: 3, 14: 3, 32: 6 };
+const FINISH = Array.from({ length: 20 }, (_, i) => ({ v: (i + 1) * 2, l: 'D' + (i + 1), c: (DRANK[i + 1] ?? 4) * 5 })).concat([{ v: 50, l: 'Bull', c: 20 }]);
 
-export function checkout(rest, darts = 3) {
-  if (rest > 170 || rest < 2) return null;
-  const pref = ['D20', 'D16', 'D8', 'D18', 'D12', 'D10', 'Bull'];
-  const sortD = [...DOUBLES].sort((a, b) => (pref.indexOf(b.l) + 1 || 0) - (pref.indexOf(a.l) + 1 || 0));
-  const fav = (l) => { const i = pref.indexOf(l); return i < 0 ? 99 : i; };
-  sortD.sort((a, b) => fav(a.l) - fav(b.l));
-  for (const d of sortD) if (d.v === rest) return [d.l];
-  if (darts >= 2) for (const d of sortD) for (const a of ALL) if (a.v + d.v === rest) return [a.l, d.l];
-  if (darts >= 3) for (const d of sortD) for (const a of ALL) for (const b of ALL) if (a.v + b.v + d.v === rest && a.v >= b.v) return [a.l, b.l, d.l];
+export function checkout(rest, darts = 3, doubleOut = true) {
+  const fin = doubleOut ? FINISH : SETUP.map((s) => ({ ...s, c: s.c * 0.5 }));
+  if (rest < (doubleOut ? 2 : 1) || rest > (doubleOut ? 170 : 180)) return null;
+  for (let n = 1; n <= darts; n++) {
+    let best = null;
+    const tryRoute = (route, cost) => { if (!best || cost < best.cost) best = { route, cost }; };
+    for (const f of fin) {
+      if (n === 1) { if (f.v === rest) tryRoute([f.l], f.c); continue; }
+      const need = rest - f.v;
+      if (need <= 0) continue;
+      if (n === 2) { for (const a of SETUP) if (a.v === need) tryRoute([a.l, f.l], a.c + f.c); continue; }
+      for (const a of SETUP) for (const b of SETUP) if (a.v + b.v === need && a.v >= b.v) tryRoute([a.l, b.l, f.l], a.c + b.c + f.c);
+    }
+    if (best) return best.route;
+  }
   return null;
 }

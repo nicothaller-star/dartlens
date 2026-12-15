@@ -61,13 +61,13 @@ export function startCam(root, code) {
     .then(() => {
       const vw = video.videoWidth, vh = video.videoHeight;
       full.width = vw; full.height = vh;
-      const long = 480;
+      const long = 640; // mehr Bildpunkte pro Pfeil
       proc.width = vw >= vh ? long : Math.round((long * vw) / vh);
       proc.height = vw >= vh ? Math.round((long * vh) / vw) : long;
       resize();
       setMode('auto');
       requestAnimationFrame(draw);
-      setInterval(tick, 70);
+      setInterval(tick, 50);
       setInterval(() => { net.send({ type: 'status', mode, change: det?.lastChange ?? 0, state: det?.state, fps, points: calInfo?.used || 0 }); fps = frames; frames = 0; }, 1000);
       try { navigator.wakeLock?.request('screen'); } catch { /* egal */ }
     })

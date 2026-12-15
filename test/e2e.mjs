@@ -39,15 +39,16 @@ await cams[0].p.screenshot({ path: '/tmp/s_cal0.png' });
 for (const { p } of cams) { await p.waitForFunction(() => /eingemessen/.test(document.querySelector('#hint')?.textContent), null, { timeout: 15000 }); console.log(await p.textContent('#hint')); }
 const t0 = Date.now();
 const log = [];
-while (Date.now() - t0 < 26000) {
+while (Date.now() - t0 < 44000) {
   await host.waitForTimeout(1000);
   const s = await host.evaluate(() => [...document.querySelectorAll('.slot')].map((e) => e.firstChild?.textContent).join(' ') + ' | ' + document.querySelector('#msg')?.textContent + ' | ' + [...document.querySelectorAll('.chip')].map((c) => c.textContent).join(','));
   log.push(((Date.now() - t0) / 1000).toFixed(0) + 's ' + s);
-  if (Date.now() - t0 > 14500 && Date.now() - t0 < 15600) { await host.screenshot({ path: '/tmp/s_host3.png' }); await cams[0].p.screenshot({ path: '/tmp/s_cam0.png' }); }
+  if (Date.now() - t0 > 12500 && Date.now() - t0 < 13600) { await host.screenshot({ path: '/tmp/s_host3.png' }); await cams[0].p.screenshot({ path: '/tmp/s_cam0.png' }); }
 }
 console.log(log.join('\n'));
 console.log('Erwartet:', DARTS.map((d) => scoreAt(d.tip[0], d.tip[1]).label).join(' '));
 console.log(await host.evaluate(() => document.querySelector('#dbg')?.innerText));
 await host.screenshot({ path: '/tmp/s_host_end.png' });
+console.log('Spielstand:', await host.evaluate(() => [...document.querySelectorAll('.pl')].map((e) => e.innerText.replace(/\n/g, ' ')).join(' | ')));
 console.log('Caller:', JSON.stringify(await host.evaluate(() => window.__said)));
 process.exit(0);

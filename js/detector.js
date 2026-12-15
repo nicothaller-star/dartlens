@@ -197,6 +197,46 @@ export class Detector {
     } else {
       dx = tipAtMin ? L.dx : -L.dx; dy = tipAtMin ? L.dy : -L.dy;
     }
+    // Feiner: den Pfeil in schmale Scheiben quer zur Achse schneiden und die Mitte jeder Scheibe nehmen.
+    // Breite Scheiben (Flight) werden weggelassen. Durch die Mitten eine Linie legen, Ausreißer entfernen.
+    if (span > 16) {
+      const ox = L2.cx, oy = L2.cy;
+      const step = 1.5, nS = Math.ceil((span + 20) / step);
+      const sum = new Float64Array(nS), cnt = new Uint32Array(nS), mn = new Float64Array(nS).fill(1e9), mx = new Float64Array(nS).fill(-1e9);
+      // Startpunkt der Scheiben: Ende auf der Spitzenseite
+      let s0 = Infinity;
+      for (const i of pts) { const t = ((i % w) - ox) * dx + (((i / w) | 0) - oy) * dy; if (t < s0) s0 = t; }
+      for (const i of pts) {
+        const x = i % w, y = (i / w) | 0;
+        const t = (x - ox) * dx + (y - oy) * dy - s0, q = -(x - ox) * dy + (y - oy) * dx;
+        const k = Math.floor(t / step);
+        if (k < 0 || k >= nS) continue;
+        sum[k] += q; cnt[k]++; if (q < mn[k]) mn[k] = q; if (q > mx[k]) mx[k] = q;
+      }
+      const widths = [];
+      for (let k = 0; k < nS; k++) if (cnt[k]) widths.push(mx[k] - mn[k]);
+      widths.sort((a, b) => a - b);
+      const wMed = widths[widths.length >> 2] || 1; // eher schmal: Barrel/Schaft
+      let S = [];
+      for (let k = 0; k < nS; k++) {
+        if (!cnt[k]) continue;
+        if (mx[k] - mn[k] > Math.max(3, wMed * 2.5)) continue; // Flight oder Überlappung
+        S.push({ t: (k + 0.5) * step, q: sum[k] / cnt[k], wt: Math.min(cnt[k], 6) });
+      }
+      for (let it = 0; it < 3 && S.length >= 6; it++) {
+        let sw = 0, st = 0, sq = 0, stt = 0, stq = 0;
+        for (const p of S) { sw += p.wt; st += p.wt * p.t; sq += p.wt * p.q; stt += p.wt * p.t * p.t; stq += p.wt * p.t * p.q; }
+        const den = sw * stt - st * st;
+        if (Math.abs(den) < 1e-9) break;
+        const m = (sw * stq - st * sq) / den, c = (sq - m * st) / sw;
+        if (it < 2) { S = S.filter((p) => Math.abs(p.q - (m * p.t + c)) < 1.2); continue; }
+        // Neue Achse: Punkt bei t=0 und Richtung (1, m) im Scheiben-Koordinatensystem
+        const n = Math.hypot(1, m);
+        const ndx = (dx - m * dy) / n, ndy = (dy + m * dx) / n;
+        L2 = { cx: ox + s0 * dx - c * dy, cy: oy + s0 * dy + c * dx };
+        dx = ndx; dy = ndy;
+      }
+    }
     // Spitze = äußerster Punkt nahe der Linie in Richtung Spitze
     let best = Infinity;
     const proj = [];

@@ -3,7 +3,7 @@
 import { hostRoom } from './net.js';
 import { fuse } from './detector.js';
 import { scoreAt } from './board.js';
-import { boardSVG, svgPoint, drawMarks } from './boardsvg.js';
+import { boardSVG, svgPoint, drawMarks, drawLines } from './boardsvg.js';
 import { X01, checkout } from './game.js';
 import { call, settings as cs, save as csave, voiceList } from './caller.js';
 
@@ -12,7 +12,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 
 export function startHost(root) {
   const cams = new Map(); // id -> {name, n, status, last}
-  let code = null, game = null, sel = -1, pending = null, lastTakeout = 0, debug = [];
+  let code = null, game = null, sel = -1, pending = null, lastTakeout = 0, debug = [], lastLines = null;
   let setup = { players: ['Spieler 1'], start: 501, doubleOut: true };
   try { Object.assign(setup, JSON.parse(localStorage.getItem('dartlens-setup')) || {}); } catch { /* leer */ }
 
@@ -94,6 +94,7 @@ export function startHost(root) {
     if (!hit) return;
     debug.unshift({ t: new Date().toLocaleTimeString(), evs, hit });
     debug = debug.slice(0, 30);
+    lastLines = { lines: evs.map((e) => ({ dir: e.dir })), hit, n: game ? game.turn.length : 0 };
     if (game && game.state === 'throw') {
       const h = { ...scoreAt(hit.x, hit.y), x: hit.x, y: hit.y, cam: true, method: hit.method };
       game.add(h);
@@ -197,6 +198,7 @@ export function startHost(root) {
         <div class="boardwrap" id="gboard">${boardSVG()}</div>
         <div class="side">
           <div id="players" class="players"></div>
+          <div class="checkout" id="co" hidden></div>
           <div class="turn" id="turn"></div>
           <div id="msg" class="msg"></div>
           <div class="row">
@@ -229,10 +231,20 @@ export function startHost(root) {
     $('#players').innerHTML = g.players.map((p, i) => {
       const active = i === g.cur;
       const rest = active ? g.remaining() : p.score;
-      const co = active && !g.bust ? checkout(rest, 3 - g.turn.length) : null;
       return `<div class="pl ${active ? 'on' : ''}"><div class="pn">${esc(p.name)}</div><div class="ps">${g.bust && active ? p.score : rest}</div>
-      <div class="pm">Ø ${g.average(p)}${co ? ` · <span class="co">${co.join(' ')}</span>` : ''}</div></div>`;
+      <div class="pm">Ø ${g.average(p)} · ${p.darts} Darts</div></div>`;
     }).join('');
+    // Checkout-Weg groß anzeigen, nach jedem Dart neu berechnet
+    const left = 3 - g.turn.length, rest = g.remaining();
+    const route = g.state === 'throw' && !g.bust && left > 0 ? checkout(rest, left, g.doubleOut) : null;
+    const coEl = $('#co');
+    if (route) {
+      coEl.hidden = false;
+      coEl.innerHTML = `<span class="col">Checkout ${rest}</span><div class="cor">${route.map((x) => `<b>${esc(x)}</b>`).join('')}</div>`;
+    } else if (g.state === 'throw' && !g.bust && rest <= 170 && rest > 1 && left > 0) {
+      coEl.hidden = false;
+      coEl.innerHTML = `<span class="col">${rest} ist mit ${left} Dart${left > 1 ? 's' : ''} nicht zu checken</span>`;
+    } else coEl.hidden = true;
     $('#turn').innerHTML = [0, 1, 2].map((i) => {
       const d = g.turn[i];
       return `<button class="slot ${i === sel ? 'sel' : ''} ${d ? '' : 'empty'}" ${d ? `data-i="${i}"` : 'disabled'}>${d ? esc(d.label) : '–'}<small>${d ? d.value : ''}</small></button>`;
@@ -240,6 +252,8 @@ export function startHost(root) {
     $('#msg').textContent = g.state === 'won' ? `${g.player.name} gewinnt!` : g.bust ? 'Bust! Darts ziehen.' : g.state === 'pull' ? 'Darts ziehen' : sel >= 0 ? `Dart ${sel + 1}: tippe auf die richtige Stelle` : '';
     $('#msg').className = 'msg' + (g.state === 'won' ? ' win' : g.bust ? ' bust' : '');
     drawMarks($('#gboard svg'), g.turn, sel);
+    const showL = lastLines && lastLines.n === g.turn.length - 1 && g.turn[g.turn.length - 1]?.cam;
+    drawLines($('#gboard svg'), showL ? lastLines.lines : null, showL ? lastLines.hit : null);
     $('#dbg').innerHTML = debug.map((d) => `<div>${d.t}: ${esc(d.hit.method)} → ${esc(scoreAt(d.hit.x, d.hit.y).label)} (${d.evs.length} Kamera${d.evs.length > 1 ? 's' : ''})</div>`).join('') || 'Noch nichts erkannt.';
     if (g.state === 'won') $('#next').textContent = 'Nochmal'; else $('#next').textContent = 'Darts gezogen';
     if (g.state === 'won') $('#next').onclick = () => { game = new X01(setup); renderGame(true); };

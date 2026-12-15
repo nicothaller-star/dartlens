@@ -28,7 +28,7 @@ export function boardSVG() {
     const a = ((i * 18 - 9) * Math.PI) / 180;
     s += `<line x1="${(R.bullOut * Math.sin(a)).toFixed(2)}" y1="${(-R.bullOut * Math.cos(a)).toFixed(2)}" x2="${(R.doubleOut * Math.sin(a)).toFixed(2)}" y2="${(-R.doubleOut * Math.cos(a)).toFixed(2)}" stroke="${C.wire}" stroke-width="0.7"/>`;
   }
-  s += `<g class="marks"></g></svg>`;
+  s += `<g class="lines"></g><g class="marks"></g></svg>`;
   return s;
 }
 
@@ -48,4 +48,15 @@ export function drawMarks(svg, darts, selected = -1) {
       ? `<g transform="translate(${d.x.toFixed(1)} ${(-d.y).toFixed(1)})" class="mark${i === selected ? ' sel' : ''}"><circle r="7"/><text y="3.5">${i + 1}</text></g>`
       : ''))
     .join('');
+}
+
+// Die Linien der Kameras für den letzten Dart zeigen (jede Kamera sieht den Pfeil als Linie durch die Spitze)
+const LC = ['#00e5ff', '#ff4fd8', '#9dff4f'];
+export function drawLines(svg, lines, hit) {
+  const g = svg.querySelector('.lines');
+  if (!lines || !hit) { g.innerHTML = ''; return; }
+  g.innerHTML = lines.map((l, i) => {
+    const a = { x: hit.x - l.dir.x * 25, y: hit.y - l.dir.y * 25 }, b = { x: hit.x + l.dir.x * 140, y: hit.y + l.dir.y * 140 };
+    return `<line x1="${a.x.toFixed(1)}" y1="${(-a.y).toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${(-b.y).toFixed(1)}" stroke="${LC[i % 3]}" stroke-width="1.6" stroke-linecap="round" opacity=".9"/>`;
+  }).join('');
 }

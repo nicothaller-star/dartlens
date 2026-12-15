@@ -15,7 +15,7 @@ const SETUPS = {
 let seed = 7;
 const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
 
-const cams = SETUPS[setup].map((pos) => makeCamera({ pos }));
+const cams = SETUPS[setup].map((pos) => makeCamera({ pos, w: +(process.env.W || 480), h: +(process.env.H || 360) }));
 function calibrate(cam, tapNoise = 1) {
   const img = CALIB.map((c) => { const p = project(cam, [c.x, c.y, 0]); return { x: p.x + (rnd() - 0.5) * 2 * tapNoise, y: p.y + (rnd() - 0.5) * 2 * tapNoise }; });
   return fromPoints(img, CALIB);
