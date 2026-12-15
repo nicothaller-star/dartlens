@@ -211,7 +211,7 @@ export function startCam(root, code) {
     const ev = det.feed(img.data);
     if (ev && ev.type === 'dart') {
       last = { ...ev, t: Date.now() };
-      net.send({ type: 'dart', tip: ev.tip, dir: ev.dir, len: ev.len, area: ev.area, seq: ev.seq });
+      net.send({ type: 'dart', tip: ev.tip, dir: ev.dir, len: ev.len, area: ev.area, q: ev.q, seq: ev.seq });
       showMask();
     } else if (ev && ev.type === 'takeout') {
       net.send({ type: 'takeout' });

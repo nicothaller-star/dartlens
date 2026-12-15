@@ -6,7 +6,7 @@ export class X01 {
     this.players = players.map((name) => ({ name, score: start, darts: 0, points: 0, legs: 0 }));
     this.cur = 0;
     this.turn = []; // Würfe dieses Zugs: {value, mult, base, label, x, y}
-    this.history = [];
+    this.history = []; // abgeschlossene Züge
     this.state = 'throw'; // throw | pull (Darts ziehen) | won
     this.bust = false;
     this.winner = null;
@@ -14,27 +14,31 @@ export class X01 {
 
   get player() { return this.players[this.cur]; }
 
-  turnSum() { return this.turn.reduce((s, d) => s + d.value, 0); }
+  turnSum(t = this.turn) { return t.reduce((s, d) => s + d.value, 0); }
 
-  remaining() { return this.player.score - this.turnSum(); }
+  remaining() { return this.state === 'won' ? 0 : this.player.score - this.turnSum(); }
 
-  // Wurf hinzufügen. Gibt zurück, ob der Zug vorbei ist.
+  // Wurf hinzufügen
   add(hit) {
-    if (this.state !== 'throw') return;
+    if (this.state !== 'throw') return false;
     this.turn.push(hit);
     this.evaluate();
+    if (this.state === 'won') this.book();
+    return true;
   }
 
-  // Einen Wurf im laufenden Zug korrigieren
+  // Einen Wurf im laufenden Zug korrigieren. Die Würfe danach werden neu bewertet.
   replace(i, hit) {
     if (i < 0 || i >= this.turn.length) return;
-    this.turn[i] = hit;
+    if (this.state === 'won') this.unbook(this.history.pop());
+    const t = this.turn.slice();
+    t[i] = hit;
+    this.turn = [];
     this.state = 'throw';
     this.bust = false;
     this.winner = null;
-    const t = this.turn;
-    this.turn = [];
     for (const h of t) { if (this.state !== 'throw') break; this.turn.push(h); this.evaluate(); }
+    if (this.state === 'won') this.book();
   }
 
   evaluate() {
@@ -50,38 +54,55 @@ export class X01 {
     if (this.turn.length >= 3) this.state = 'pull';
   }
 
-  undo() {
-    if (this.turn.length) {
-      this.turn.pop();
-      this.state = 'throw';
-      this.bust = false;
-      this.winner = null;
-      return;
-    }
-    const h = this.history.pop();
+  // Zug in die Statistik übernehmen
+  book() {
+    const p = this.player;
+    const before = p.score;
+    p.darts += this.turn.length;
+    if (!this.bust) { p.points += this.turnSum(); p.score -= this.turnSum(); }
+    if (this.state === 'won') p.legs++;
+    this.history.push({ player: this.cur, turn: this.turn.slice(), before, bust: this.bust, won: this.state === 'won' });
+  }
+
+  unbook(h) {
     if (!h) return;
     const p = this.players[h.player];
     p.score = h.before;
     p.darts -= h.turn.length;
-    p.points -= h.bust ? 0 : h.before - (h.before - h.turn.reduce((s, d) => s + d.value, 0));
+    if (!h.bust) p.points -= this.turnSum(h.turn);
+    if (h.won) p.legs--;
+  }
+
+  // Letzten Wurf zurücknehmen, auch über Zuggrenzen und nach dem Sieg
+  undo() {
+    if (this.state === 'won') {
+      this.unbook(this.history.pop());
+      this.turn.pop();
+      this.state = 'throw';
+      this.winner = null;
+      return;
+    }
+    if (this.turn.length) {
+      this.turn.pop();
+      this.state = 'throw';
+      this.bust = false;
+      return;
+    }
+    const h = this.history.pop();
+    if (!h) return;
+    this.unbook(h);
     this.cur = h.player;
-    this.turn = h.turn.slice(0, -1);
+    this.turn = h.turn.filter((d) => !d.auto);
+    this.turn.pop();
     this.state = 'throw';
     this.bust = false;
   }
 
-  // Zug abschließen (nach dem Ziehen der Darts oder bei Sieg)
+  // Zug abschließen (nach dem Ziehen der Darts). Nicht geworfene Darts zählen als Miss.
   next() {
-    const p = this.player;
-    while (this.turn.length < 3 && this.state !== 'won' && !this.bust) this.turn.push({ value: 0, mult: 0, base: 0, label: 'Miss' });
-    const before = p.score;
-    p.darts += this.turn.length;
-    if (!this.bust) {
-      p.points += this.turnSum();
-      p.score -= this.turnSum();
-    }
-    this.history.push({ player: this.cur, turn: this.turn, before, bust: this.bust });
     if (this.state === 'won') return;
+    while (this.turn.length < 3 && !this.bust) this.turn.push({ value: 0, mult: 0, base: 0, label: 'Miss', auto: true });
+    this.book();
     this.turn = [];
     this.bust = false;
     this.state = 'throw';

@@ -1,3 +1,5 @@
+globalThis.ALONG_MIN = process.env.AM ? +process.env.AM : undefined;
+globalThis.FUSE_ALONG = process.env.FA ? +process.env.FA : undefined;
 // Genauigkeitstest der Erkennung mit künstlichen Bildern.
 // Aufruf: node test/accuracy.mjs [anzahl] [aufbau]
 import { makeCamera, project, render } from './synth.js';

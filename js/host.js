@@ -1,7 +1,7 @@
 // iPad: Raum öffnen, Kameras verbinden, 501 spielen
 /* global qrcode */
 import { hostRoom } from './net.js';
-import { fuse } from './detector.js';
+import { Collector } from './collector.js';
 import { scoreAt } from './board.js';
 import { boardSVG, svgPoint, drawMarks, drawLines } from './boardsvg.js';
 import { X01, checkout } from './game.js';
@@ -13,7 +13,7 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 export function startHost(root) {
   const cams = new Map(); // id -> {name, n, status, last}
   let camCount = 0;
-  let code = null, game = null, sel = -1, pending = null, lastTakeout = 0, debug = [], lastLines = null;
+  let code = null, game = null, sel = -1, debug = [], lastLines = null;
   let setup = { players: ['Spieler 1'], start: 501, doubleOut: true };
   try { Object.assign(setup, JSON.parse(localStorage.getItem('dartlens-setup')) || {}); } catch { /* leer */ }
 
@@ -89,44 +89,32 @@ export function startHost(root) {
     if (m.type === 'takeout') { takeout(); }
   }
 
-  // Ergebnisse der Kameras zum selben Dart sammeln
-  function addCamDart(id, ev) {
-    if (pending && pending.evs.has(id)) resolve();
-    if (!pending) pending = { evs: new Map(), timer: setTimeout(resolve, 1500) };
-    pending.evs.set(id, ev);
-    const running = [...cams.values()].filter((c) => c.online && c.status?.mode === 'run').length;
-    if (pending.evs.size >= running) resolve();
-  }
-
-  function resolve() {
-    if (!pending) return;
-    clearTimeout(pending.timer);
-    const evs = [...pending.evs.values()];
-    pending = null;
-    const hit = fuse(evs);
-    if (!hit) return;
-    debug.unshift({ t: new Date().toLocaleTimeString(), evs, hit });
-    debug = debug.slice(0, 30);
-    lastLines = { lines: evs.map((e) => ({ dir: e.dir })), hit, n: game ? game.turn.length : 0 };
-    if (game && game.state === 'throw') {
-      const h = { ...scoreAt(hit.x, hit.y), x: hit.x, y: hit.y, cam: true, method: hit.method };
-      game.add(h);
-      afterThrow(h);
-    }
-  }
-
-  function takeout() {
-    if (Date.now() - lastTakeout < 2500) return;
-    lastTakeout = Date.now();
-    net.broadcast({ type: 'reset' });
-    if (!game || (game.turn.length === 0 && game.state === 'throw')) return;
-    nextTurn();
-  }
+  // Meldungen der Kameras zu Treffern zusammenführen
+  const collector = new Collector({
+    running: () => [...cams.values()].filter((c) => c.online && c.status?.mode === 'run').length,
+    onHit: (h, evs) => {
+      debug.unshift({ t: new Date().toLocaleTimeString(), evs, hit: h });
+      debug = debug.slice(0, 30);
+      lastLines = { lines: evs.map((e) => ({ dir: e.dir })), hit: h, n: game ? game.turn.length : 0 };
+      if (game && game.state === 'throw') { game.add(h); afterThrow(h); }
+    },
+    onTakeout: () => {
+      net.broadcast({ type: 'reset' });
+      if (!game || (game.turn.length === 0 && game.state === 'throw')) return;
+      nextTurn();
+    },
+  });
+  const addCamDart = (id, ev) => collector.dart(id, ev);
+  const takeout = () => collector.takeout();
 
   function nextTurn() {
     if (!game) return;
     if (game.state === 'won') return;
+    // Darts nach 1 oder 2 Würfen gezogen: Caller sagt trotzdem die Punkte an
+    const early = game.state === 'throw' && !game.bust && game.turn.length > 0 && game.turn.length < 3;
+    const sum = game.turnSum();
     game.next();
+    if (early) call.score(sum);
     sel = -1;
     net.broadcast({ type: 'reset' });
     renderGame();

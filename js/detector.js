@@ -17,6 +17,7 @@ export class Detector {
     this.still = 0;
     this.maxChange = 0;
     this.seq = 0;
+    this.darts = [];
     this.frames = 0;
     this.lastMask = null;
   }
@@ -34,10 +35,10 @@ export class Detector {
     for (let y = 0; y < h; y++)
       for (let x = 0; x < w; x++) {
         const p = apply(Hi2b, x, y);
-        if (Math.hypot(p.x, p.y) < 185) {
-          this.roi[y * w + x] = 1;
-          n++;
-        }
+        const r = Math.hypot(p.x, p.y);
+        // bis 260 mm: Flights von Darts am Rand ragen von der Seite gesehen über die Scheibe hinaus
+        if (r < 185) this.roi[y * w + x] = 1;
+        if (r < 185) n++;
       }
     this.roiCount = n;
     this.minArea = Math.max(12, n * 0.0003);
@@ -54,6 +55,7 @@ export class Detector {
     this.ref = null;
     this.state = 'idle';
     this.seq = 0;
+    this.darts = [];
   }
 
   // Box-Weichzeichner 3x3 pro Farbkanal (Eingang RGBA, Ausgang RGB), entfernt Rauschen
@@ -79,9 +81,9 @@ export class Detector {
   }
 
   // Farbabstand zwischen zwei Bildern an Pixel i (größter Kanal-Unterschied)
-  diffAt(a, b, i, off) {
-    const o = i * 3;
-    const d0 = Math.abs(a[o] - b[o] - off[0]), d1 = Math.abs(a[o + 1] - b[o + 1] - off[1]), d2 = Math.abs(a[o + 2] - b[o + 2] - off[2]);
+  diffAt(a, b, i, off, j = i) {
+    const o = i * 3, q = j * 3;
+    const d0 = Math.abs(a[o] - b[q] - off[0]), d1 = Math.abs(a[o + 1] - b[q + 1] - off[1]), d2 = Math.abs(a[o + 2] - b[q + 2] - off[2]);
     return d0 > d1 ? (d0 > d2 ? d0 : d2) : d1 > d2 ? d1 : d2;
   }
 
@@ -125,14 +127,36 @@ export class Detector {
       else this.still = 0;
       const need = this.maxChange > this.handArea ? 8 : 3;
       if (this.still >= need) {
+        // Falls das Handy leicht gewackelt hat: Referenzbild passend verschieben
+        const refA = this.alignRef(cur, this.ref);
         if (this.maxChange > this.handArea) {
-          ev = { type: 'takeout' };
+          // Große Änderung (Hand/Person). Hat sich danach etwas an der Scheibe geändert?
+          let gone;
+          if (this.darts.length) {
+            // Wir wissen, wo die Darts im Bild stecken: Sind sie noch da?
+            gone = this.darts.some((d) => this.dartGone(cur, d, off));
+          } else {
+            const am = this.changedMask(cur, refA, off);
+            let after = 0;
+            for (let i = 0; i < am.length; i++) after += am[i];
+            gone = after > this.minArea * 3;
+          }
+          if (gone) {
+            this.darts = [];
+            ev = { type: 'takeout' }; // Darts wurden gezogen
+            this.seq = 0;
+          } // sonst: nur vorbeigelaufen, Darts stecken noch
           this.ref = cur;
-          this.seq = 0;
         } else {
-          ev = this.analyze(cur, off);
-          if (ev) {
+          ev = this.analyze(cur, off, refA);
+          if (ev && this.nearOldDarts(ev.pix) > 0.6 && (this.shiftMag >= 0.5 || this.oldDartsMoved(cur) > 0.3)) {
+            // Handy hat gewackelt: ein schon steckender Dart ist im Bild nur verrutscht, kein neuer Dart
+            ev = null;
+            this.ref = cur;
+          } else if (ev) {
             ev.seq = ++this.seq;
+            this.darts.push(this.dartSample(cur, ev.pix, off));
+            delete ev.pix;
             this.ref = cur;
           } else if (change <= this.minArea) {
             // nur kurz etwas bewegt (z.B. Bounce-Out oder Rauschen)
@@ -146,11 +170,162 @@ export class Detector {
     return ev;
   }
 
-  analyze(cur, off) {
+  // Verschiebung zwischen zwei Bildern schätzen (Handy wackelt) und Referenz passend verschieben.
+  // Erst eine Verschiebung für das ganze Bild, dann fein für 3x3 Bereiche (leichte Drehung/Neigung).
+  alignRef(cur, ref) {
+    const { w, h } = this;
+    const idx = [];
+    let x0 = w, x1 = 0, y0 = h, y1 = 0;
+    for (let y = 5; y < h - 5; y += 2)
+      for (let x = 5; x < w - 5; x += 2) {
+        const i = y * w + x;
+        if (!this.roi[i]) continue;
+        const g = Math.abs(ref[(i + 1) * 3 + 1] - ref[(i - 1) * 3 + 1]) + Math.abs(ref[(i + w) * 3 + 1] - ref[(i - w) * 3 + 1]);
+        if (g > 40) { idx.push(i); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+    this.shiftMag = 0;
+    if (idx.length < 80) return ref;
+    const sample = (img, x, y, c) => {
+      const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+      if (ix < 0 || iy < 0 || ix >= w - 1 || iy >= h - 1) return img[(Math.min(h - 1, Math.max(0, iy)) * w + Math.min(w - 1, Math.max(0, ix))) * 3 + c];
+      const j = (iy * w + ix) * 3 + c, a = img[j], b = img[j + 3], c2 = img[j + w * 3], d = img[j + w * 3 + 3];
+      return a + (b - a) * fx + (c2 - a) * fy + (a - b - c2 + d) * fx * fy;
+    };
+    const cost = (list, sx, sy) => {
+      let c = 0;
+      for (const i of list) { const e = Math.abs(cur[i * 3 + 1] - sample(ref, (i % w) + sx, ((i / w) | 0) + sy, 1)); c += e < 60 ? e : 60; }
+      return c;
+    };
+    const search = (list, cx, cy, r, st) => {
+      let best = cost(list, cx, cy), bx = cx, by = cy;
+      for (let sy = -r; sy <= r + 1e-9; sy += st) for (let sx = -r; sx <= r + 1e-9; sx += st) { const c = cost(list, cx + sx, cy + sy); if (c < best) { best = c; bx = cx + sx; by = cy + sy; } }
+      return { bx, by, best };
+    };
+    const base = cost(idx, 0, 0);
+    let g = search(idx, 0, 0, 4, 1);
+    g = search(idx, g.bx, g.by, 0.75, 0.25);
+    this.lastAlign = { bx: g.bx, by: g.by, best: g.best, base };
+    this.shiftMag = g.best < base * 0.9 ? Math.hypot(g.bx, g.by) : 0;
+    if (Math.hypot(g.bx, g.by) < 0.75 || g.best > base * 0.8) return ref; // keine deutliche Verschiebung
+    // fein: 3x3 Bereiche
+    const N = 3, gx = new Float64Array(N * N), gy = new Float64Array(N * N);
+    const bw = (x1 - x0 + 1) / N, bh = (y1 - y0 + 1) / N;
+    for (let by = 0; by < N; by++) for (let bx = 0; bx < N; bx++) {
+      const list = idx.filter((i) => { const x = i % w, y = (i / w) | 0; return x >= x0 + bx * bw && x < x0 + (bx + 1) * bw && y >= y0 + by * bh && y < y0 + (by + 1) * bh; });
+      let r = { bx: g.bx, by: g.by };
+      if (list.length > 30) r = search(list, g.bx, g.by, 1, 0.25);
+      gx[by * N + bx] = r.bx; gy[by * N + bx] = r.by;
+    }
+    this.lastShift = { x: g.bx, y: g.by };
+    const out = new Uint8Array(ref.length);
+    for (let y = 0; y < h; y++) {
+      const fy = Math.min(N - 1, Math.max(0, (y - y0) / bh - 0.5));
+      const iy = Math.min(N - 2, Math.floor(fy)), ty = fy - iy;
+      for (let x = 0; x < w; x++) {
+        const fx = Math.min(N - 1, Math.max(0, (x - x0) / bw - 0.5));
+        const ix = Math.min(N - 2, Math.floor(fx)), tx = fx - ix;
+        const k = iy * N + ix;
+        const sx = (gx[k] * (1 - tx) + gx[k + 1] * tx) * (1 - ty) + (gx[k + N] * (1 - tx) + gx[k + N + 1] * tx) * ty;
+        const sy = (gy[k] * (1 - tx) + gy[k + 1] * tx) * (1 - ty) + (gy[k + N] * (1 - tx) + gy[k + N + 1] * tx) * ty;
+        const o = (y * w + x) * 3;
+        out[o] = sample(ref, x + sx, y + sy, 0); out[o + 1] = sample(ref, x + sx, y + sy, 1); out[o + 2] = sample(ref, x + sx, y + sy, 2);
+      }
+    }
+    return out;
+  }
+
+  // Anteil der Pixel, die nahe (6 px) an einem schon steckenden Dart liegen
+  nearOldDarts(pts) {
+    if (!this.darts.length) return 0;
+    const { w, h } = this, R = 6;
+    const near = new Uint8Array(w * h);
+    for (const d of this.darts)
+      for (const i of d.idx) {
+        const x = i % w, y = (i / w) | 0;
+        for (let yy = Math.max(0, y - R); yy <= Math.min(h - 1, y + R); yy++)
+          for (let xx = Math.max(0, x - R); xx <= Math.min(w - 1, x + R); xx++) near[yy * w + xx] = 1;
+      }
+    let c = 0;
+    for (const i of pts) c += near[i];
+    return c / pts.length;
+  }
+
+  // Anteil der Pixel steckender Darts, die nicht mehr genau an ihrer Stelle sind, aber ein paar Pixel daneben:
+  // dann ist der Dart im Bild verrutscht (Handy bewegt), nicht von einem neuen Dart verdeckt.
+  oldDartsMoved(cur) {
+    const { w, h, T } = this, tol = T * 0.6;
+    let tot = 0, moved = 0;
+    const match = (j, r, g, b) => Math.max(Math.abs(cur[j] - r), Math.abs(cur[j + 1] - g), Math.abs(cur[j + 2] - b)) <= tol;
+    for (const d of this.darts)
+      for (let k = 0; k < d.idx.length; k++) {
+        const i = d.idx[k], x = i % w, y = (i / w) | 0;
+        const r = d.col[k * 3], g = d.col[k * 3 + 1], b = d.col[k * 3 + 2];
+        tot++;
+        let here = false;
+        for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1) && !here; yy++)
+          for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) if (match((yy * w + xx) * 3, r, g, b)) { here = true; break; }
+        if (here) continue;
+        let near = false;
+        for (let yy = Math.max(0, y - 5); yy <= Math.min(h - 1, y + 5) && !near; yy++)
+          for (let xx = Math.max(0, x - 5); xx <= Math.min(w - 1, x + 5); xx++) if (match((yy * w + xx) * 3, r, g, b)) { near = true; break; }
+        if (near) moved++;
+      }
+    return tot ? moved / tot : 0;
+  }
+
+  // Stichprobe der Dart-Pixel samt Farbe merken
+  dartSample(cur, pts, off) {
+    const step = Math.max(1, Math.floor(pts.length / 300));
+    const idx = [], col = [];
+    for (let k = 0; k < pts.length; k += step) {
+      const i = pts[k];
+      idx.push(i); col.push(cur[i * 3], cur[i * 3 + 1], cur[i * 3 + 2]);
+    }
+    return { idx, col };
+  }
+
+  // Ist dieser Dart weg? Für jeden gemerkten Dart-Pixel: gibt es in der Nähe (Handy kann leicht verrutscht sein)
+  // noch dieselbe Farbe? Fehlt sie bei mehr als der Hälfte, wurde der Dart gezogen.
+  dartGone(cur, d, off) {
+    const { w, h, T } = this;
+    const R = 4, tol = T * 0.6;
+    let miss = 0;
+    for (let k = 0; k < d.idx.length; k++) {
+      const i = d.idx[k], x = i % w, y = (i / w) | 0;
+      const r = d.col[k * 3], g = d.col[k * 3 + 1], b = d.col[k * 3 + 2];
+      let found = false;
+      for (let yy = Math.max(0, y - R); yy <= Math.min(h - 1, y + R) && !found; yy++) {
+        for (let xx = Math.max(0, x - R); xx <= Math.min(w - 1, x + R); xx++) {
+          const j = (yy * w + xx) * 3;
+          if (Math.max(Math.abs(cur[j] - r), Math.abs(cur[j + 1] - g), Math.abs(cur[j + 2] - b)) <= tol) { found = true; break; }
+        }
+      }
+      if (!found) miss++;
+    }
+    return miss > d.idx.length * 0.5;
+  }
+
+  // Pixel, die sich wirklich verändert haben (leicht verrutschte Kanten zählen nicht)
+  changedMask(cur, ref, off) {
     const { w, h, T } = this;
     const n = w * h;
-    let mask = new Uint8Array(n);
-    for (let i = 0; i < n; i++) if (this.roi[i] && this.diffAt(cur, this.ref, i, off) > T) mask[i] = 1;
+    const mask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      if (!this.roi[i] || this.diffAt(cur, ref, i, off) <= T) continue;
+      // Gibt es im Referenzbild direkt daneben denselben Farbton, ist es kein neuer Gegenstand.
+      let moved = false;
+      for (const j of [i - 1, i + 1, i - w, i + w, i - w - 1, i - w + 1, i + w - 1, i + w + 1]) {
+        if (j >= 0 && j < n && this.diffAt(cur, ref, i, off, j) <= T * 0.6) { moved = true; break; }
+      }
+      if (!moved) mask[i] = 1;
+    }
+    return mask;
+  }
+
+  analyze(cur, off, ref = this.ref) {
+    const { w, h, T } = this;
+    const n = w * h;
+    let mask = this.changedMask(cur, ref, off);
     mask = close(mask, w, h);
     this.lastMask = mask;
     const comps = components(mask, w, h, 4);
@@ -199,6 +374,7 @@ export class Detector {
     }
     // Feiner: den Pfeil in schmale Scheiben quer zur Achse schneiden und die Mitte jeder Scheibe nehmen.
     // Breite Scheiben (Flight) werden weggelassen. Durch die Mitten eine Linie legen, Ausreißer entfernen.
+    let quality = 0;
     if (span > 16) {
       const ox = L2.cx, oy = L2.cy;
       const step = 1.5, nS = Math.ceil((span + 20) / step);
@@ -218,6 +394,7 @@ export class Detector {
       widths.sort((a, b) => a - b);
       const wMed = widths[widths.length >> 2] || 1; // eher schmal: Barrel/Schaft
       let S = [];
+      quality = 0;
       for (let k = 0; k < nS; k++) {
         if (!cnt[k]) continue;
         if (mx[k] - mn[k] > Math.max(3, wMed * 2.5)) continue; // Flight oder Überlappung
@@ -229,12 +406,18 @@ export class Detector {
         const den = sw * stt - st * st;
         if (Math.abs(den) < 1e-9) break;
         const m = (sw * stq - st * sq) / den, c = (sq - m * st) / sw;
+        quality = S.length * step; // so viele Pixel gerader, schmaler Schaft sind sichtbar
         if (it < 2) { S = S.filter((p) => Math.abs(p.q - (m * p.t + c)) < 1.2); continue; }
         // Neue Achse: Punkt bei t=0 und Richtung (1, m) im Scheiben-Koordinatensystem
         const n = Math.hypot(1, m);
         const ndx = (dx - m * dy) / n, ndy = (dy + m * dx) / n;
-        L2 = { cx: ox + s0 * dx - c * dy, cy: oy + s0 * dy + c * dx };
-        dx = ndx; dy = ndy;
+        // Plausibel? Die neue Achse muss am Schwerpunkt des hinteren Teils (Flight) vorbeigehen
+        // und darf nicht stark von der groben Achse abweichen. Sonst waren die schmalen Stücke Kanten anderer Teile.
+        const nL = { cx: ox + s0 * dx - c * dy, cy: oy + s0 * dy + c * dx };
+        const angOk = Math.abs(ndx * dx + ndy * dy) > Math.cos(0.14);
+        const perpB = bn >= 3 ? Math.abs(-(bx - nL.cx) * ndy + (by - nL.cy) * ndx) : 0;
+        if (angOk && perpB < Math.max(4, span * 0.06)) { L2 = nL; dx = ndx; dy = ndy; }
+        else quality = 0;
       }
     }
     // Spitze = äußerster Punkt nahe der Linie in Richtung Spitze
@@ -253,14 +436,22 @@ export class Detector {
     const tip = apply(this.Hi2b, tipImg.x, tipImg.y);
     const far = apply(this.Hi2b, farImg.x, farImg.y);
     const dl = Math.hypot(far.x - tip.x, far.y - tip.y) || 1;
+    // Ein Dart steht etwa senkrecht aus der Scheibe: Auf die Scheibe projiziert zeigt er vom Kamera-Fußpunkt weg.
+    // Linien quer dazu (z.B. ein Draht, der durch Wackeln flackert) sind kein Dart.
+    const vx = tip.x - F.x, vy = tip.y - F.y, vl = Math.hypot(vx, vy) || 1;
+    const along = ((far.x - tip.x) * vx + (far.y - tip.y) * vy) / (dl * vl);
+    this.lastAlong = along;
+    if (along < (globalThis.ALONG_MIN ?? Math.cos(0.45))) return null;
     return {
       type: 'dart',
       tip,
       dir: { x: (far.x - tip.x) / dl, y: (far.y - tip.y) / dl },
       area: pts.length,
       len: L.max - L.min,
+      q: quality,
       tipImg,
       endImg: tipAtMin ? e1 : e0,
+      pix: pts,
     };
   }
 }
@@ -341,29 +532,30 @@ function components(m, w, h) {
 
 // Mehrere Kamera-Ergebnisse zu einem Treffer zusammenführen.
 // Jede Kamera liefert eine Linie auf der Scheibe, die durch die Spitze geht. Der Schnittpunkt ist der Treffer.
-export function fuse(evs) {
+export function fuse(evs, opt = {}) {
   if (!evs.length) return null;
   if (evs.length === 1) return { ...evs[0].tip, method: 'eine Kamera' };
-  const pts = [];
-  for (let i = 0; i < evs.length; i++)
-    for (let j = i + 1; j < evs.length; j++) {
-      const a = evs[i], b = evs[j];
-      const cr = a.dir.x * b.dir.y - a.dir.y * b.dir.x;
-      if (Math.abs(cr) < 0.26) continue; // Linien fast parallel, Schnitt unsicher
-      const t = ((b.tip.x - a.tip.x) * b.dir.y - (b.tip.y - a.tip.y) * b.dir.x) / cr;
-      const p = { x: a.tip.x + t * a.dir.x, y: a.tip.y + t * a.dir.y };
-      const u = (p.x - b.tip.x) * b.dir.x + (p.y - b.tip.y) * b.dir.y;
-      // Die echte Spitze liegt auf jeder Linie vor dem sichtbaren Ende (oder knapp dahinter),
-      // auch wenn die Spitze selbst im Bild nicht zu sehen war.
-      if (t > -160 && t < 20 && u > -160 && u < 20 && Math.hypot(p.x, p.y) < 230) pts.push(p);
+  // Ausgleich über alle Kameras: Der Punkt soll nah an jeder Dart-Linie liegen (quer dazu, stark gewichtet)
+  // und nah an der gesehenen Spitze (längs, schwächer gewichtet: die Spitze kann verdeckt sein).
+  // Kameras, die den Schaft nur schlecht sehen (z.B. verdeckt von anderen Darts), zählen weniger.
+  const along = opt.along ?? globalThis.FUSE_ALONG ?? 0.08;
+  let A = 0, B = 0, C = 0, D = 0, E = 0;
+  for (const e of evs) {
+    const q = e.q ?? 20;
+    const wp = Math.min(2, Math.max(0.1, q / 20));
+    const wa = wp * along;
+    const d = e.dir, n = { x: -d.y, y: d.x };
+    for (const [v, wgt] of [[n, wp], [d, wa]]) {
+      const c = v.x * e.tip.x + v.y * e.tip.y;
+      A += wgt * v.x * v.x; B += wgt * v.x * v.y; C += wgt * v.y * v.y;
+      D += wgt * v.x * c; E += wgt * v.y * c;
     }
-  if (pts.length) {
-    const x = pts.reduce((s, p) => s + p.x, 0) / pts.length;
-    const y = pts.reduce((s, p) => s + p.y, 0) / pts.length;
-    return { x, y, method: 'Schnittpunkt' };
   }
-  // sonst Mittelwert der Spitzen, gewichtet nach Länge
-  let sw = 0, x = 0, y = 0;
-  for (const e of evs) { sw += e.len; x += e.tip.x * e.len; y += e.tip.y * e.len; }
-  return { x: x / sw, y: y / sw, method: 'Mittelwert' };
+  const det = A * C - B * B;
+  if (Math.abs(det) < 1e-9) {
+    let sw = 0, x = 0, y = 0;
+    for (const e of evs) { sw += e.len; x += e.tip.x * e.len; y += e.tip.y * e.len; }
+    return { x: x / sw, y: y / sw, method: 'Mittelwert' };
+  }
+  return { x: (C * D - B * E) / det, y: (A * E - B * D) / det, method: 'Ausgleich' };
 }
