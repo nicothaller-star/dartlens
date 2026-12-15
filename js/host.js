@@ -1,0 +1,219 @@
+// iPad: Raum öffnen, Kameras verbinden, 501 spielen
+/* global qrcode */
+import { hostRoom } from './net.js';
+import { fuse } from './detector.js';
+import { scoreAt } from './board.js';
+import { boardSVG, svgPoint, drawMarks } from './boardsvg.js';
+import { X01, checkout } from './game.js';
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+export function startHost(root) {
+  const cams = new Map(); // id -> {name, n, status, last}
+  let code = null, game = null, sel = -1, pending = null, lastTakeout = 0, debug = [];
+  let setup = { players: ['Spieler 1'], start: 501, doubleOut: true };
+  try { Object.assign(setup, JSON.parse(localStorage.getItem('dartlens-setup')) || {}); } catch { /* leer */ }
+
+  const net = hostRoom({
+    onReady: (c) => { code = c; renderRoom(); },
+    onCam: (id) => { cams.set(id, { n: cams.size + 1, status: null }); renderCams(); },
+    onClose: (id) => { cams.delete(id); renderCams(); },
+    onMsg,
+    onError: (e) => { $('#roomcode').textContent = 'Fehler: ' + (e.type || e.message); },
+  });
+
+  root.innerHTML = `
+  <section class="host">
+    <header class="bar">
+      <div class="brand">DartLens</div>
+      <div class="room">Raum <b id="roomcode">…</b></div>
+      <div id="camchips" class="chips"></div>
+      <button id="qrbtn" class="ghost">Kamera verbinden</button>
+    </header>
+    <div id="qrpanel" class="qrpanel" hidden>
+      <div id="qr"></div>
+      <p>Mit der Handy-Kamera scannen, oder auf dem Handy die Seite öffnen, „Kamera“ wählen und den Code <b id="qrcode2"></b> eingeben. Am besten ein Handy links unten und eins rechts unten neben die Scheibe stellen.</p>
+      <button id="qrclose" class="primary">Fertig</button>
+    </div>
+    <main id="hostmain"></main>
+  </section>`;
+  $('#qrbtn').onclick = () => { $('#qrpanel').hidden = false; };
+  $('#qrclose').onclick = () => { $('#qrpanel').hidden = true; };
+  renderSetup();
+
+  function camUrl() { return location.origin + location.pathname + '?raum=' + code; }
+
+  function renderRoom() {
+    $('#roomcode').textContent = code;
+    $('#qrcode2').textContent = code;
+    try {
+      const q = qrcode(0, 'M'); q.addData(camUrl()); q.make();
+      $('#qr').innerHTML = q.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
+    } catch { $('#qr').textContent = camUrl(); }
+    if (!cams.size) $('#qrpanel').hidden = false;
+  }
+
+  function renderCams() {
+    $('#camchips').innerHTML = cams.size
+      ? [...cams.values()].map((c) => {
+        const s = c.status;
+        const ok = s && s.mode === 'run';
+        return `<span class="chip ${ok ? 'ok' : 'wait'}">Kamera ${c.n}: ${ok ? (s.fps || 0) * 1 + ' Bilder/s' : 'markiert Scheibe'}</span>`;
+      }).join('')
+      : '<span class="chip off">Keine Kamera</span>';
+  }
+
+  function onMsg(id, m) {
+    const c = cams.get(id); if (!c) return;
+    if (m.type === 'status') { c.status = m; renderCams(); return; }
+    if (m.type === 'dart') { addCamDart(id, m); return; }
+    if (m.type === 'takeout') { takeout(); }
+  }
+
+  // Ergebnisse der Kameras zum selben Dart sammeln
+  function addCamDart(id, ev) {
+    if (pending && pending.evs.has(id)) resolve();
+    if (!pending) pending = { evs: new Map(), timer: setTimeout(resolve, 1500) };
+    pending.evs.set(id, ev);
+    const running = [...cams.values()].filter((c) => c.status?.mode === 'run').length;
+    if (pending.evs.size >= running) resolve();
+  }
+
+  function resolve() {
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    const evs = [...pending.evs.values()];
+    pending = null;
+    const hit = fuse(evs);
+    if (!hit) return;
+    debug.unshift({ t: new Date().toLocaleTimeString(), evs, hit });
+    debug = debug.slice(0, 30);
+    if (game && game.state === 'throw') {
+      game.add({ ...scoreAt(hit.x, hit.y), x: hit.x, y: hit.y, cam: true, method: hit.method });
+      afterThrow();
+    }
+  }
+
+  function takeout() {
+    if (Date.now() - lastTakeout < 2500) return;
+    lastTakeout = Date.now();
+    net.broadcast({ type: 'reset' });
+    if (!game || (game.turn.length === 0 && game.state === 'throw')) return;
+    nextTurn();
+  }
+
+  function nextTurn() {
+    if (!game) return;
+    if (game.state === 'won') return;
+    game.next();
+    sel = -1;
+    net.broadcast({ type: 'reset' });
+    renderGame();
+    say(`${game.player.name}, noch ${game.player.score}`);
+  }
+
+  function afterThrow() {
+    renderGame();
+    if (game.state === 'won') { say(`Game shot! ${game.player.name} gewinnt.`); return; }
+    if (game.bust) { say('Bust'); return; }
+    if (game.state === 'pull') say(String(game.turnSum()));
+  }
+
+  function say(t) {
+    try { const u = new SpeechSynthesisUtterance(t); u.lang = 'de-DE'; speechSynthesis.cancel(); speechSynthesis.speak(u); } catch { /* egal */ }
+  }
+
+  // Spiel einrichten
+  function renderSetup() {
+    game = null;
+    $('#hostmain').innerHTML = `
+    <div class="setup">
+      <h1>Neues Spiel</h1>
+      <div class="field"><span>Modus</span>
+        <div class="seg" id="mode">${[501, 301].map((v) => `<button data-v="${v}" class="${setup.start === v ? 'on' : ''}">${v}</button>`).join('')}</div>
+      </div>
+      <div class="field"><span>Checkout</span>
+        <div class="seg" id="out"><button data-v="1" class="${setup.doubleOut ? 'on' : ''}">Double-Out</button><button data-v="0" class="${!setup.doubleOut ? 'on' : ''}">Single-Out</button></div>
+      </div>
+      <div class="field"><span>Spieler</span><div id="plist"></div></div>
+      <button id="addp" class="ghost">Spieler hinzufügen</button>
+      <button id="go" class="primary big">Spiel starten</button>
+    </div>`;
+    const plist = () => {
+      $('#plist').innerHTML = setup.players.map((p, i) => `<div class="prow"><input data-i="${i}" value="${esc(p)}" aria-label="Name Spieler ${i + 1}">${setup.players.length > 1 ? `<button data-del="${i}" class="ghost small">Entfernen</button>` : ''}</div>`).join('');
+      $('#addp').hidden = setup.players.length >= 4;
+    };
+    plist();
+    $('#plist').oninput = (e) => { if (e.target.dataset.i) setup.players[+e.target.dataset.i] = e.target.value; };
+    $('#plist').onclick = (e) => { if (e.target.dataset.del) { setup.players.splice(+e.target.dataset.del, 1); plist(); } };
+    $('#addp').onclick = () => { setup.players.push('Spieler ' + (setup.players.length + 1)); plist(); };
+    $('#mode').onclick = (e) => { if (e.target.dataset.v) { setup.start = +e.target.dataset.v; renderSetup(); } };
+    $('#out').onclick = (e) => { if (e.target.dataset.v) { setup.doubleOut = e.target.dataset.v === '1'; renderSetup(); } };
+    $('#go').onclick = () => {
+      setup.players = setup.players.map((p, i) => p.trim() || 'Spieler ' + (i + 1));
+      localStorage.setItem('dartlens-setup', JSON.stringify(setup));
+      game = new X01(setup);
+      net.broadcast({ type: 'reset' });
+      say(`Game on. ${game.player.name}, ${game.start}`);
+      renderGame(true);
+    };
+  }
+
+  function renderGame(first) {
+    if (first || !$('#gboard')) {
+      $('#hostmain').innerHTML = `
+      <div class="game">
+        <div class="boardwrap" id="gboard">${boardSVG()}</div>
+        <div class="side">
+          <div id="players" class="players"></div>
+          <div class="turn" id="turn"></div>
+          <div id="msg" class="msg"></div>
+          <div class="row">
+            <button id="miss" class="ghost">Miss</button>
+            <button id="undo" class="ghost">Rückgängig</button>
+            <button id="next" class="primary">Darts gezogen</button>
+          </div>
+          <details class="dbg"><summary>Erkennung (Details)</summary><div id="dbg"></div></details>
+          <button id="newgame" class="ghost small">Neues Spiel</button>
+        </div>
+      </div>`;
+      const svg = $('#gboard svg');
+      svg.addEventListener('click', (e) => {
+        if (!game) return;
+        const p = svgPoint(svg, e);
+        const hit = { ...scoreAt(p.x, p.y), x: p.x, y: p.y };
+        if (sel >= 0) { game.replace(sel, hit); sel = -1; afterThrow(); }
+        else if (game.state === 'throw') { game.add(hit); afterThrow(); }
+      });
+      $('#turn').onclick = (e) => { const i = e.target.closest('[data-i]')?.dataset.i; if (i != null) { sel = sel === +i ? -1 : +i; renderGame(); } };
+      $('#miss').onclick = () => {
+        const hit = { value: 0, mult: 0, base: 0, label: 'Miss' };
+        if (sel >= 0) { game.replace(sel, hit); sel = -1; } else if (game.state === 'throw') game.add(hit);
+        afterThrow();
+      };
+      $('#undo').onclick = () => { game.undo(); sel = -1; renderGame(); };
+      $('#next').onclick = () => nextTurn();
+      $('#newgame').onclick = () => renderSetup();
+    }
+    const g = game;
+    $('#players').innerHTML = g.players.map((p, i) => {
+      const active = i === g.cur;
+      const rest = active ? g.remaining() : p.score;
+      const co = active && !g.bust ? checkout(rest, 3 - g.turn.length) : null;
+      return `<div class="pl ${active ? 'on' : ''}"><div class="pn">${esc(p.name)}</div><div class="ps">${g.bust && active ? p.score : rest}</div>
+      <div class="pm">Ø ${g.average(p)}${co ? ` · <span class="co">${co.join(' ')}</span>` : ''}</div></div>`;
+    }).join('');
+    $('#turn').innerHTML = [0, 1, 2].map((i) => {
+      const d = g.turn[i];
+      return `<button class="slot ${i === sel ? 'sel' : ''} ${d ? '' : 'empty'}" ${d ? `data-i="${i}"` : 'disabled'}>${d ? esc(d.label) : '–'}<small>${d ? d.value : ''}</small></button>`;
+    }).join('') + `<div class="tsum">${g.turnSum()}</div>`;
+    $('#msg').textContent = g.state === 'won' ? `${g.player.name} gewinnt!` : g.bust ? 'Bust! Darts ziehen.' : g.state === 'pull' ? 'Darts ziehen' : sel >= 0 ? `Dart ${sel + 1}: tippe auf die richtige Stelle` : '';
+    $('#msg').className = 'msg' + (g.state === 'won' ? ' win' : g.bust ? ' bust' : '');
+    drawMarks($('#gboard svg'), g.turn, sel);
+    $('#dbg').innerHTML = debug.map((d) => `<div>${d.t}: ${esc(d.hit.method)} → ${esc(scoreAt(d.hit.x, d.hit.y).label)} (${d.evs.length} Kamera${d.evs.length > 1 ? 's' : ''})</div>`).join('') || 'Noch nichts erkannt.';
+    if (g.state === 'won') $('#next').textContent = 'Nochmal'; else $('#next').textContent = 'Darts gezogen';
+    if (g.state === 'won') $('#next').onclick = () => { game = new X01(setup); renderGame(true); };
+    else $('#next').onclick = () => nextTurn();
+  }
+}

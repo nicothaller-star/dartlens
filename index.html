@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1613">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>DartLens</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+  <section class="start">
+    <div class="logo">Dart<b>Lens</b></div>
+    <p class="tag">Darts zählen mit zwei Handys</p>
+    <div class="choices">
+      <button id="asHost" class="choice">
+        <strong>Bildschirm</strong>
+        <span>Auf dem iPad: Spiel starten und Punkte anzeigen</span>
+      </button>
+      <button id="asCam" class="choice">
+        <strong>Kamera</strong>
+        <span>Auf dem Handy: neben die Scheibe stellen und Darts erkennen</span>
+      </button>
+    </div>
+    <form id="join" class="join" hidden>
+      <label for="code">Raum-Code vom iPad</label>
+      <input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off">
+      <button class="primary">Verbinden</button>
+    </form>
+  </section>
+</div>
+<script src="vendor/peerjs.min.js"></script>
+<script src="vendor/qrcode.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
