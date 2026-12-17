@@ -1,6 +1,6 @@
 // Caller: Ansagen wie bei TV-Turnieren, über die Sprachausgabe des Geräts.
 const KEY = 'dartlens-caller-v1';
-export const settings = { on: true, lang: 'en', voice: '', perDart: false, volume: 1 };
+export const settings = { on: true, lang: 'en', voice: '', natural: true, perDart: false, volume: 1 };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* leer */ }
 export function save() { localStorage.setItem(KEY, JSON.stringify(settings)); }
 
@@ -37,9 +37,73 @@ export function words(n) {
   return ONES[h] + ' hundred' + (r ? ' and ' + words(r) : '');
 }
 
+// Natürliche Stimme: vorab erzeugte Aufnahmen (Kokoro-Sprachmodell), abgespielt über Web Audio
+const CLIPS = new URL('../audio/en-george/', import.meta.url);
+let ctx = null, gain = null, current = null, queue = [], playing = false;
+const cache = new Map();
+const natural = () => settings.lang === 'en' && settings.natural;
+function audioCtx() {
+  if (!ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    // iPhone/iPad: auch bei Stumm-Schalter abspielen
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* egal */ }
+    ctx = new AC(); gain = ctx.createGain(); gain.connect(ctx.destination);
+  }
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  return ctx;
+}
+function load(name) {
+  if (!cache.has(name)) {
+    const p = fetch(new URL(name + '.mp3', CLIPS)).then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+      .then((b) => new Promise((ok, bad) => audioCtx().decodeAudioData(b, ok, bad)));
+    p.catch(() => cache.delete(name));
+    cache.set(name, p);
+  }
+  return cache.get(name);
+}
+async function pump() {
+  if (playing) return;
+  playing = true;
+  while (queue.length) {
+    const item = queue.shift();
+    try {
+      const buf = await item.buf;
+      if (item.dead) continue;
+      await new Promise((done) => {
+        const src = ctx.createBufferSource();
+        src.buffer = buf; src.connect(gain); gain.gain.value = settings.volume;
+        current = { src, done }; src.onended = () => { current = null; done(); };
+        src.start();
+      });
+    } catch { if (!item.dead && item.fallback) speak(item.fallback, { device: true }); }
+  }
+  playing = false;
+}
+function stopClips() {
+  for (const q of queue) q.dead = true;
+  queue = [];
+  if (current) { try { current.src.stop(); } catch { /* schon zu Ende */ } current.done(); current = null; }
+}
+// Spielt eine Aufnahme; klappt das nicht, spricht die Gerätestimme den Ersatztext
+function clip(name, fallback, flush = false) {
+  if (!settings.on) return;
+  if (flush) { stopClips(); synth?.cancel(); }
+  if (!audioCtx()) return speak(fallback, { device: true });
+  queue.push({ buf: load(name), fallback });
+  pump();
+}
+function prefetch() {
+  const names = ['s0', 'bust', 'gameshot', 'gameon'];
+  for (let n = 1; n <= 180; n++) names.push('s' + n);
+  let i = 0;
+  const next = () => { if (i < names.length) load(names[i++]).catch(() => {}).finally(next); };
+  for (let k = 0; k < 4; k++) next();
+}
+
 function speak(text, { rate = 1, pitch = 1, flush = false } = {}) {
   if (!settings.on || !synth) return;
-  if (flush) synth.cancel();
+  if (flush) { synth.cancel(); stopClips(); }
   const u = new SpeechSynthesisUtterance(text);
   const v = pickVoice();
   if (v) { u.voice = v; u.lang = v.lang; } else u.lang = settings.lang === 'en' ? 'en-GB' : 'de-DE';
@@ -52,12 +116,27 @@ function speak(text, { rate = 1, pitch = 1, flush = false } = {}) {
 const en = () => settings.lang === 'en';
 
 export const call = {
-  // iOS gibt die Sprachausgabe erst nach einer Berührung frei: beim Spielstart einmal leise anstoßen
-  unlock() { if (synth) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); } },
-  test() { speak(en() ? 'One hundred and eighty!' : 'Hundertachtzig!', { rate: 0.8, pitch: 1.1, flush: true }); },
-  gameOn(name) { speak(en() ? `Game on! ${name} to throw first.` : `Game on! ${name} beginnt.`, { flush: true }); },
+  // iOS gibt Ton erst nach einer Berührung frei: beim Spielstart einmal anstoßen
+  unlock() {
+    if (natural()) { audioCtx(); prefetch(); }
+    if (synth) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); }
+  },
+  test() {
+    if (natural()) return clip('s180', 'One hundred and eighty!', true);
+    speak(en() ? 'One hundred and eighty!' : 'Hundertachtzig!', { rate: 0.8, pitch: 1.1, flush: true });
+  },
+  gameOn(name) {
+    if (natural()) return clip('gameon', 'Game on!', true);
+    speak(en() ? `Game on! ${name} to throw first.` : `Game on! ${name} beginnt.`, { flush: true });
+  },
   dart(hit) {
     if (!settings.perDart) return;
+    if (natural()) {
+      if (hit.label === 'Miss') return clip('miss', 'miss');
+      if (hit.value === 50) return clip('bull', 'bullseye');
+      if (hit.value === 25) return clip('b25', 'twenty-five');
+      return clip(`d${hit.mult}_${hit.base}`, words(hit.base));
+    }
     let t;
     if (hit.label === 'Miss') t = en() ? 'miss' : 'daneben';
     else if (hit.value === 50) t = en() ? 'bullseye' : 'Bull';
@@ -68,13 +147,21 @@ export const call = {
     speak(t, { rate: 1.1 });
   },
   score(n) {
+    if (natural() && n >= 0 && n <= 180) return clip('s' + n, n ? words(n) : 'No score.', true);
     if (n === 180) return speak(en() ? 'One hundred and eighty!' : 'Hundertachtzig!', { rate: 0.72, pitch: 1.15, flush: true });
     if (n === 0) return speak(en() ? 'No score.' : 'Kein Score.', { flush: true });
     const big = n >= 100;
     speak(en() ? words(n) + (big ? '!' : '') : String(n), { rate: big ? 0.88 : 1, pitch: big ? 1.08 : 1, flush: true });
   },
-  bust() { speak(en() ? 'Bust!' : 'Bust!', { flush: true }); },
-  require(name, rest) { speak(en() ? `${name}, you require ${words(rest)}.` : `${name}, du brauchst ${rest}.`); },
-  next(name) { speak(name); },
-  gameShot(name) { speak(en() ? `Game shot, and the leg! ${name}!` : `Game shot und das Leg! ${name}!`, { rate: 0.9, pitch: 1.1, flush: true }); },
+  bust() { if (natural()) return clip('bust', 'Bust!', true); speak('Bust!', { flush: true }); },
+  // Die natürliche Stimme kennt keine Spielernamen: sie sagt nur „You require …“
+  require(name, rest) {
+    if (natural() && rest >= 2 && rest <= 170) return clip('r' + rest, `You require ${words(rest)}.`);
+    speak(en() ? `${name}, you require ${words(rest)}.` : `${name}, du brauchst ${rest}.`);
+  },
+  next(name) { if (!natural()) speak(name); },
+  gameShot(name) {
+    if (natural()) return clip('gameshot', 'Game shot, and the leg!', true);
+    speak(en() ? `Game shot, and the leg! ${name}!` : `Game shot und das Leg! ${name}!`, { rate: 0.9, pitch: 1.1, flush: true });
+  },
 };
