@@ -168,9 +168,11 @@ export function startHost(root) {
     $('#out').onclick = (e) => { if (e.target.dataset.v) { setup.doubleOut = e.target.dataset.v === '1'; renderSetup(); } };
     const fillVoices = () => {
       const list = voiceList();
-      $('#cvoice').innerHTML = list.length
-        ? list.map((v) => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === cs.voice ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')
-        : '<option value="">Standardstimme</option>';
+      const nat = cs.lang === 'en';
+      $('#cvoice').innerHTML = (nat ? `<option value="natural" ${cs.natural ? 'selected' : ''}>Natürliche Caller-Stimme (empfohlen)</option>` : '')
+        + (list.length
+          ? list.map((v) => `<option value="${esc(v.voiceURI)}" ${!(nat && cs.natural) && v.voiceURI === cs.voice ? 'selected' : ''}>Gerätestimme: ${esc(v.name)} (${esc(v.lang)})</option>`).join('')
+          : '<option value="">Standardstimme</option>');
     };
     fillVoices();
     speechSynthesis?.addEventListener?.('voiceschanged', fillVoices);
@@ -179,9 +181,12 @@ export function startHost(root) {
       if (v === 'off') cs.on = false; else { cs.on = true; if (cs.lang !== v) { cs.lang = v; cs.voice = ''; } }
       csave(); renderSetup();
     };
-    $('#cvoice').onchange = (e) => { cs.voice = e.target.value; csave(); call.test(); };
+    $('#cvoice').onchange = (e) => {
+      if (e.target.value === 'natural') cs.natural = true; else { cs.natural = false; cs.voice = e.target.value; }
+      csave(); call.unlock(); call.test();
+    };
     $('#cdart').onchange = (e) => { cs.perDart = e.target.checked; csave(); };
-    $('#ctest').onclick = () => call.test();
+    $('#ctest').onclick = () => { call.unlock(); call.test(); };
     if ($('#resume')) $('#resume').onclick = () => {
       const d = loadGame(); if (!d) return;
       setup = d.setup;

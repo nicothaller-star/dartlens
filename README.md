@@ -22,3 +22,9 @@ Darts spielen und automatisch zählen mit zwei Handys als Kameras und einem iPad
 node test/accuracy.mjs 40 unten   # Genauigkeit der Dart-Erkennung mit künstlichen Bildern
 node test/autocal.mjs             # Genauigkeit des automatischen Einmessens
 ```
+
+## Caller-Stimme
+
+Die natürliche englische Caller-Stimme besteht aus vorab erzeugten Aufnahmen in `audio/en-george/`,
+erzeugt mit dem freien Sprachmodell Kokoro (Apache-2.0, Stimme „bm_george“) über `tools/gen_caller.py`.
+Es ist keine Nachahmung einer echten Person.
