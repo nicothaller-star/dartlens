@@ -1,7 +1,7 @@
 // Rechnet im Hintergrund: Einmessen, Nachführen und Dart-Erkennung.
 // So bleibt das Kamerabild auf dem Handy flüssig, auch wenn gerade viel gerechnet wird.
-import { Detector } from './detector.js';
-import { autoCalibrate, refine } from './autocal.js';
+import { Detector } from './detector.js?v=3';
+import { autoCalibrate, refine } from './autocal.js?v=3';
 
 let det = null;
 

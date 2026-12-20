@@ -1,7 +1,7 @@
 // Handy als Kamera: verbinden, Scheibe automatisch einmessen, Darts erkennen und ans iPad senden.
 // Das Video wird direkt vom Browser angezeigt (flüssig), gerechnet wird in einem Hintergrund-Thread.
 import { joinRoom } from './net.js';
-import { fromPoints, apply, invert, mul, estimateFocal } from './homography.js';
+import { fromPoints, apply, invert, mul, estimateFocal } from './homography.js?v=3';
 import { CALIB, R } from './board.js';
 
 const $ = (s) => document.querySelector(s);
@@ -12,12 +12,12 @@ const DIGI_MAX = 4; // Digital-Zoom, wenn die Kamera keinen eigenen Zoom kann
 export function startCam(root, code) {
   root.innerHTML = `
   <section class="cam">
-    <div class="camhead"><strong>Kamera</strong> <span id="cst">Verbinde mit Raum ${code} …</span></div>
+    <div class="camhead"><strong>Kamera</strong> <span class="mute" style="font-size:12px">v3</span> <span id="cst">Verbinde mit Raum ${code} …</span></div>
     <div class="stage" id="stage">
       <video id="vid" playsinline muted autoplay></video>
       <canvas id="view"></canvas>
       <canvas id="loupe" hidden></canvas>
-      <div class="zoombar" id="zoombar" hidden>
+      <div class="zoombar" id="zoombar">
         <button id="zout" class="zbtn" aria-label="Rauszoomen">−</button>
         <input id="zoom" type="range" min="1" max="4" step="0.1" value="1" aria-label="Zoom">
         <button id="zin" class="zbtn" aria-label="Reinzoomen">+</button>
@@ -114,7 +114,7 @@ export function startCam(root, code) {
     .then(async () => {
       await waitSize();
       full.width = video.videoWidth; full.height = video.videoHeight;
-      setupZoom();
+      try { setupZoom(); } catch (e) { console.warn('Zoom-Setup', e); }
       resize();
       if (saved.zoom > 1) await setZoom(saved.zoom, false);
       setMode('auto');
@@ -189,8 +189,14 @@ export function startCam(root, code) {
     v = Math.min(+z.max, Math.max(+z.min, v));
     if (Math.abs(v - zoom.value) < 1e-3 && user) return;
     zoom.value = v; z.value = v; showZoom();
+    if (zoom.hw && !(await hwZoom(v))) {
+      // Kamera nimmt den Zoom nicht an (manche iPhones/Browser): auf Digital-Zoom umschalten
+      zoom.hw = null;
+      z.min = 1; z.max = DIGI_MAX; z.step = 0.1;
+      v = Math.min(DIGI_MAX, Math.max(1, v)); zoom.value = v; z.value = v; showZoom();
+      console.warn('Kamera-Zoom geht nicht, nutze Digital-Zoom');
+    }
     if (zoom.hw) {
-      try { await track.applyConstraints({ advanced: [{ zoom: v }] }); } catch { /* egal */ }
       // Das Bild ist jetzt ein anderes: nach kurzer Ruhe neu einmessen
       if (user) {
         clearTimeout(zoomTimer);
@@ -204,6 +210,21 @@ export function startCam(root, code) {
     }
     if (user) save();
   }
+
+  // Echten Kamera-Zoom setzen und prüfen, ob die Kamera ihn wirklich übernommen hat
+  async function hwZoom(v) {
+    const took = () => { try { const z = track.getSettings().zoom; return typeof z === 'number' && Math.abs(z - v) <= Math.max(0.15, v * 0.05); } catch { return false; } };
+    for (const c of [{ zoom: v }, { advanced: [{ zoom: v }] }]) {
+      try { await track.applyConstraints(c); } catch { continue; }
+      if (took()) return true;
+      await new Promise((ok) => setTimeout(ok, 150));
+      if (took()) return true;
+    }
+    return false;
+  }
+
+  // iPhone: eigenes Seiten-Zoomen mit zwei Fingern auf dem Kamerabild abschalten
+  for (const ev of ['gesturestart', 'gesturechange']) stage.addEventListener(ev, (e) => e.preventDefault());
 
   // Zwei Finger auf dem Bild: zoomen
   const touches = new Map();
@@ -483,14 +504,14 @@ function makeEngine(onMsg, onRestart) {
   const queue = [];
   const goLocal = () => {
     worker = null;
-    import('./camworker.js').then((mod) => {
+    import('./camworker.js?v=3').then((mod) => {
       local = mod.handle;
       onRestart();
       for (const m of queue.splice(0)) post(m);
     });
   };
   try {
-    worker = new Worker(new URL('./camworker.js', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./camworker.js?v=3', import.meta.url), { type: 'module' });
     worker.onmessage = (e) => onMsg(e.data);
     worker.onerror = (e) => { e.preventDefault?.(); console.warn('Hintergrund-Rechner geht nicht, rechne direkt', e.message); goLocal(); };
   } catch { goLocal(); }
