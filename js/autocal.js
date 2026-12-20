@@ -1,7 +1,7 @@
 // Automatische Board-Erkennung: findet die Scheibe im Kamerabild und misst sie an
 // hunderten Punkten (Ringkanten und Drähte) ein. Ergebnis: Homographie Scheibe (mm) -> Bild (px).
 import { R } from './board.js';
-import { apply, fitHomography, invert, mul } from './homography.js';
+import { apply, fitHomography, invert, mul } from './homography.js?v=3';
 
 // --- Bildzugriff -----------------------------------------------------------
 function sampler(img) {
