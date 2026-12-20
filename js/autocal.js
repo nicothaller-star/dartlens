@@ -19,11 +19,36 @@ function sampler(img) {
   };
 }
 
-const isRed = (r, g, b) => r > 70 && r > g * 1.7 && r > b * 1.5;
-const isGreen = (r, g, b) => g > 45 && g > r * 1.35 && g > b * 1.05;
+// Licht ausgleichen: Farbstich entfernen (Grauwelt) und Helligkeit auf den vollen Bereich strecken.
+// Damit klappt das Einmessen auch bei warmem Lampenlicht, kaltem LED-Licht oder in dunklen Räumen.
+export function normalizeLight(img) {
+  const { data, w, h } = img;
+  const n = w * h, step = Math.max(1, Math.floor(n / 60000));
+  const sum = [0, 0, 0]; let cnt = 0;
+  for (let i = 0; i < n; i += step) { const o = i * 4; sum[0] += data[o]; sum[1] += data[o + 1]; sum[2] += data[o + 2]; cnt++; }
+  const mean = sum.map((v) => v / cnt + 1), lum = (mean[0] + mean[1] + mean[2]) / 3;
+  const gain = mean.map((m) => Math.min(2.5, Math.max(0.5, lum / m)));
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < n; i += step) { const o = i * 4; hist[Math.min(255, ((data[o] * gain[0] + data[o + 1] * gain[1] + data[o + 2] * gain[2]) / 3) | 0)]++; }
+  let lo = 0, hi = 255, acc = 0;
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc > cnt * 0.01) { lo = v; break; } }
+  acc = 0;
+  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc > cnt * 0.01) { hi = v; break; } }
+  if (hi - lo < 20) hi = lo + 20;
+  const k = Math.min(4, 235 / (hi - lo));
+  // Nichts zu tun? Dann das Bild unverändert lassen
+  if (Math.abs(k - 1) < 0.08 && gain.every((g) => Math.abs(g - 1) < 0.06) && lo < 25) return img;
+  const lut = gain.map((g) => { const t = new Uint8ClampedArray(256); for (let v = 0; v < 256; v++) t[v] = (v * g - lo) * k + 10; return t; });
+  const out = new Uint8ClampedArray(data.length);
+  for (let o = 0; o < data.length; o += 4) { out[o] = lut[0][data[o]]; out[o + 1] = lut[1][data[o + 1]]; out[o + 2] = lut[2][data[o + 2]]; out[o + 3] = 255; }
+  return { data: out, w, h };
+}
+
+const isRed = (r, g, b) => r > 70 && r > g * 1.7 && r > b * 1.5 && r - (g > b ? g : b) > 35;
+const isGreen = (r, g, b) => g > 45 && g > r * 1.35 && g > b * 1.05 && g - (r > b ? r : b) > 18;
 
 // --- 1. Ringe finden und Ellipse anpassen -------------------------------------
-function findRings(img) {
+function findRings(img, maxCands = 3) {
   const { data, w, h } = img;
   const step = Math.max(1, Math.round(Math.max(w, h) / 480));
   const gw = Math.floor(w / step), gh = Math.floor(h / step);
@@ -41,9 +66,9 @@ function findRings(img) {
     for (let y = 1; y < gh - 1; y++) for (let x = 1; x < gw - 1; x++) { const i = y * gw + x; o[i] = m[i] | m[i - 1] | m[i + 1] | m[i - gw] | m[i + gw]; }
     m = o;
   }
-  // größtes zusammenhängendes Stück
+  // zusammenhängende Stücke, die größten sind Kandidaten (rote/grüne Gegenstände im Raum stören sonst)
   const seen = new Int32Array(m.length).fill(-1);
-  let best = null;
+  const comps = [];
   for (let s = 0; s < m.length; s++) {
     if (!m[s] || seen[s] >= 0) continue;
     const comp = [s]; seen[s] = s;
@@ -54,8 +79,13 @@ function findRings(img) {
         if (m[n] && seen[n] < 0) { seen[n] = s; comp.push(n); }
       }
     }
-    if (!best || comp.length > best.length) best = comp;
+    if (comp.length >= 50) comps.push(comp);
   }
+  comps.sort((a, b) => b.length - a.length);
+  return comps.slice(0, maxCands).map((c) => ringPoints(c, gw, step, w, h)).filter(Boolean);
+}
+
+function ringPoints(best, gw, step, w, h) {
   let cx = 0, cy = 0;
   for (const j of best) { cx += j % gw; cy += (j / gw) | 0; }
   cx /= best.length; cy /= best.length;
@@ -283,6 +313,7 @@ function searchEdges(img, H, range, edges = EDGES) {
 }
 
 export function refine(img, H, ranges = [14, 8, 4, 2.5, 2], edges = EDGES) {
+  img = normalizeLight(img);
   let found = { src: [], dst: [] };
   for (const range of ranges) {
     found = searchEdges(img, H, range, edges);
@@ -383,8 +414,19 @@ function jacDet(H) {
 
 // Komplett: Board finden, Drehung bestimmen, fein einmessen
 export function autoCalibrate(img) {
-  const ring = findRings(img);
-  if (!ring) return { ok: false, why: 'Keine rot-grünen Ringe gefunden' };
+  img = normalizeLight(img);
+  const rings = findRings(img);
+  if (!rings || !rings.length) return { ok: false, why: 'Keine rot-grünen Ringe gefunden' };
+  let best = null;
+  for (const ring of rings) {
+    const r = calibrateRing(img, ring);
+    if (r.ok && r.used > EDGES.length * 0.6) return r;
+    if (!best || (r.used || 0) > (best.used || 0) || (r.ok && !best.ok)) best = r;
+  }
+  return best;
+}
+
+function calibrateRing(img, ring) {
   const e = robustEllipse(ring);
   if (!e || e.a < 30 || e.b < 30) return { ok: false, why: 'Scheibe nicht als Kreis erkannt' };
   const r0 = Math.max(6, Math.min(e.a, e.b) * 0.03);
@@ -410,6 +452,6 @@ export function autoCalibrate(img) {
     if (r && r.used > EDGES.length * 0.6) break;
   }
   if (!r) return { ok: false, why: 'Zu wenige Kanten gefunden' };
-  const ok = r.used > 250 && r.err < 1.2;
+  const ok = r.used > EDGES.length * 0.5 && r.err < 1.2;
   return { ok, Hr, H0: mkH(phi0), H: r.H, points: r.points, used: r.used, total: r.total, err: r.err, why: ok ? '' : 'Erkennung unsicher' };
 }

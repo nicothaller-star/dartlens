@@ -6,9 +6,11 @@ import { apply, invert, cameraPosition } from './homography.js';
 
 export class Detector {
   // Hi2b: Homographie Bildpixel (Verarbeitungsgröße) -> Scheibe in mm
-  constructor({ w, h, Hi2b, sensitivity = 5 }) {
+  // optik: { f, cx, cy } der Kamera in Verarbeitungs-Pixeln (wenn nur ein Ausschnitt verarbeitet wird)
+  constructor({ w, h, Hi2b, sensitivity = 5, optik = null }) {
     this.w = w;
     this.h = h;
+    this.optik = optik;
     this.setSensitivity(sensitivity);
     this.setH(Hi2b);
     this.ref = null;
@@ -23,12 +25,13 @@ export class Detector {
   }
 
   // Abbildung Bild -> Scheibe setzen (auch später beim Nachführen, ohne das Referenzbild zu verlieren)
-  setH(Hi2b) {
+  setH(Hi2b, optik = this.optik) {
     const { w, h } = this;
+    this.optik = optik;
     this.Hi2b = Hi2b;
     this.Hb2i = invert(Hi2b);
-    const f = 0.78 * Math.max(w, h);
-    this.cam = cameraPosition(this.Hb2i, f, w / 2, h / 2);
+    const o = optik || { f: 0.78 * Math.max(w, h), cx: w / 2, cy: h / 2 };
+    this.cam = cameraPosition(this.Hb2i, o.f, o.cx, o.cy);
     // Bereich der Scheibe im Bild (etwas größer als der Doppelring)
     this.roi = new Uint8Array(w * h);
     let n = 0;

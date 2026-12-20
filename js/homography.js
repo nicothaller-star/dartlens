@@ -96,3 +96,19 @@ export function mul(A, B) {
   for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) for (let k = 0; k < 3; k++) C[r * 3 + c] += A[r * 3 + k] * B[k * 3 + c];
   return C;
 }
+
+// Brennweite (Pixel) aus der Abbildung Scheibe -> Bild schätzen (Bildmitte cx/cy bekannt).
+// Nutzt, dass die Scheiben-Achsen im Raum senkrecht und gleich lang sind. Wichtig bei Zoom,
+// weil sich die Brennweite dann ändert. Gibt null zurück, wenn es nicht lösbar ist.
+export function estimateFocal(Hb2i, cx, cy) {
+  const H = Hb2i;
+  const a1 = H[0] - cx * H[6], b1 = H[3] - cy * H[6], c1 = H[6];
+  const a2 = H[1] - cx * H[7], b2 = H[4] - cy * H[7], c2 = H[7];
+  const A1 = a1 * a2 + b1 * b2, C1 = c1 * c2;
+  const A2 = a1 * a1 + b1 * b1 - a2 * a2 - b2 * b2, C2 = c1 * c1 - c2 * c2;
+  const den = A1 * A1 + A2 * A2;
+  if (!(den > 0)) return null;
+  const w = -(A1 * C1 + A2 * C2) / den;
+  if (!(w > 0)) return null;
+  return 1 / Math.sqrt(w);
+}
