@@ -27,6 +27,7 @@ export function project(cam, P) {
 }
 
 const RED = [190, 35, 35], GREEN = [25, 130, 60];
+let LOOK = { wire: 0.6, double: 1 }; // Drahtbreite (mm), Farbstärke des Doppelrings (1 = normal)
 function boardGray(px, py) {
   const r = Math.hypot(px, py);
   if (r > 225) return [190, 185, 175]; // Wand
@@ -36,18 +37,20 @@ function boardGray(px, py) {
   const seg = Math.floor(((deg + 9) % 360) / 18);
   const local = ((deg + 9) % 18);
   // Drähte
-  const wire = [R.bullIn, R.bullOut, R.tripleIn, R.tripleOut, R.doubleIn, R.doubleOut].some((rr) => Math.abs(r - rr) < 0.6) ||
-    (r > R.bullOut && Math.min(local, 18 - local) * (Math.PI / 180) * r < 0.6);
+  const wire = [R.bullIn, R.bullOut, R.tripleIn, R.tripleOut, R.doubleIn, R.doubleOut].some((rr) => Math.abs(r - rr) < LOOK.wire) ||
+    (r > R.bullOut && Math.min(local, 18 - local) * (Math.PI / 180) * r < LOOK.wire);
   if (wire) return [185, 185, 185];
   if (r <= R.bullIn) return RED;
   if (r <= R.bullOut) return GREEN;
   const dark = seg % 2 === 0;
-  if ((r >= R.tripleIn && r <= R.tripleOut) || r >= R.doubleIn) return dark ? RED : GREEN;
+  if (r >= R.tripleIn && r <= R.tripleOut) return dark ? RED : GREEN;
+  if (r >= R.doubleIn) { const c = dark ? RED : GREEN, k = LOOK.double; return c.map((v) => v * k + 120 * (1 - k)); }
   return dark ? [30, 30, 30] : [225, 215, 185];
 }
 
 // Rendert Bild (Graustufen, w*h). darts: [{tip:[x,y], dir:[dx,dy,dz]}]
-export function render(cam, darts = [], { noise = 3, ss = 2, light = 0, seed = 1, gray = false } = {}) {
+export function render(cam, darts = [], { noise = 3, ss = 2, light = 0, seed = 1, gray = false, wire = 0.6, double = 1 } = {}) {
+  LOOK = { wire, double };
   const W = cam.w * ss, H = cam.h * ss;
   const big = new Array(W * H);
   const camR = [cam.x, cam.y, cam.z];

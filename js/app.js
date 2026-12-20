@@ -1,5 +1,5 @@
 import { startHost } from './host.js';
-import { startCam } from './cam.js?v=3';
+import { startCam } from './cam.js?v=4';
 
 const app = document.getElementById('app');
 const params = new URLSearchParams(location.search);

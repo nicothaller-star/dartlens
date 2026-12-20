@@ -1,7 +1,7 @@
 // Handy als Kamera: verbinden, Scheibe automatisch einmessen, Darts erkennen und ans iPad senden.
 // Das Video wird direkt vom Browser angezeigt (flüssig), gerechnet wird in einem Hintergrund-Thread.
 import { joinRoom } from './net.js';
-import { fromPoints, apply, invert, mul, estimateFocal } from './homography.js?v=3';
+import { fromPoints, apply, invert, mul, estimateFocal } from './homography.js?v=4';
 import { CALIB, R } from './board.js';
 
 const $ = (s) => document.querySelector(s);
@@ -12,7 +12,7 @@ const DIGI_MAX = 4; // Digital-Zoom, wenn die Kamera keinen eigenen Zoom kann
 export function startCam(root, code) {
   root.innerHTML = `
   <section class="cam">
-    <div class="camhead"><strong>Kamera</strong> <span class="mute" style="font-size:12px">v3</span> <span id="cst">Verbinde mit Raum ${code} …</span></div>
+    <div class="camhead"><strong>Kamera</strong> <span class="mute" style="font-size:12px">v4</span> <span id="cst">Verbinde mit Raum ${code} …</span></div>
     <div class="stage" id="stage">
       <video id="vid" playsinline muted autoplay></video>
       <canvas id="view"></canvas>
@@ -327,6 +327,7 @@ export function startCam(root, code) {
     dirty = true;
     if (r.ok) {
       Hfull = r.H;
+      wire = r.w ?? 0;
       calInfo = { used: r.used, total: r.total, points: r.points, err: r.err, t: Date.now() };
       $('#hint').textContent = `Scheibe erkannt: ${r.used} Messpunkte, Abweichung ${r.err.toFixed(1)} Pixel. Startet gleich …`;
       autoTimer = setTimeout(() => mode === 'auto' && setMode('run'), 1800);
@@ -343,7 +344,7 @@ export function startCam(root, code) {
     if (mode !== 'run' || !detOn || detState !== 'idle' || busy.refine) return;
     const img = grabFull();
     busy.refine = Date.now();
-    engine.post({ type: 'refine', id: 'track', img, H: Hfull, ranges: [4, 2.5, 1.6] }, [img.data.buffer]);
+    engine.post({ type: 'refine', id: 'track', img, H: Hfull, ranges: [4, 2.5, 1.6], wire }, [img.data.buffer]);
   }
 
   function trackDone(r) {
@@ -477,6 +478,7 @@ export function startCam(root, code) {
   }
 
   let H4 = null;
+  let wire = 0; // halbe Drahtbreite (mm) aus dem Einmessen, fürs Nachführen
   function manualDone(r) {
     Hfull = r && r.used > r.total * 0.4 ? r.H : H4;
     calInfo = r ? { used: r.used, total: r.total, points: r.points, err: r.err, t: Date.now() } : null;
@@ -491,7 +493,8 @@ export function startCam(root, code) {
     H4 = fromPoints(CALIB, pts);
     const img = grabFull();
     busy.refine = Date.now();
-    engine.post({ type: 'refine', id: 'manual', img, H: H4, ranges: [8, 5, 3, 2, 1.6] }, [img.data.buffer]);
+    wire = 1;
+    engine.post({ type: 'refine', id: 'manual', img, H: H4, ranges: [8, 5, 3, 2, 1.6], wire }, [img.data.buffer]);
   };
   $('#recal').onclick = () => setMode('auto');
   $('#rref').onclick = () => engine.post({ type: 'reset' });
@@ -504,14 +507,14 @@ function makeEngine(onMsg, onRestart) {
   const queue = [];
   const goLocal = () => {
     worker = null;
-    import('./camworker.js?v=3').then((mod) => {
+    import('./camworker.js?v=4').then((mod) => {
       local = mod.handle;
       onRestart();
       for (const m of queue.splice(0)) post(m);
     });
   };
   try {
-    worker = new Worker(new URL('./camworker.js?v=3', import.meta.url), { type: 'module' });
+    worker = new Worker(new URL('./camworker.js?v=4', import.meta.url), { type: 'module' });
     worker.onmessage = (e) => onMsg(e.data);
     worker.onerror = (e) => { e.preventDefault?.(); console.warn('Hintergrund-Rechner geht nicht, rechne direkt', e.message); goLocal(); };
   } catch { goLocal(); }

@@ -1,7 +1,7 @@
 // Automatische Board-Erkennung: findet die Scheibe im Kamerabild und misst sie an
 // hunderten Punkten (Ringkanten und Drähte) ein. Ergebnis: Homographie Scheibe (mm) -> Bild (px).
 import { R } from './board.js';
-import { apply, fitHomography, invert, mul } from './homography.js?v=3';
+import { apply, fitHomography, invert, mul } from './homography.js?v=4';
 
 // --- Bildzugriff -----------------------------------------------------------
 function sampler(img) {
@@ -255,7 +255,10 @@ function fitToEdges(src, dst, H0) {
 const RING = (c) => Math.max(c[0] - Math.max(c[1], c[2]), (c[1] - Math.max(c[0], c[2])) * 1.8, 0);
 const LUM = (c) => (c[0] + c[1] + c[2]) / 3;
 const RG = (c) => c[0] - c[1];
-function modelEdges() {
+// w = halbe Drahtbreite in mm. Die Farbkante liegt nicht in der Drahtmitte, sondern am Rand des Drahts:
+// bei Ringen auf der farbigen Seite, bei den Feld-Drähten auf der dunklen/roten Seite (der helle Draht
+// hebt sich dort am stärksten ab). Echte Boards haben 1-3 mm breite Drähte, mit Zoom sind das viele Pixel.
+function modelEdges(w = 0) {
   const out = [];
   const bnd = (deg) => { const d = (((deg + 9) % 18) + 18) % 18; return Math.min(d, 18 - d); };
   // Ringkanten: Normalen zeigen nach außen. +1 = außen mehr rot/grün als innen
@@ -265,7 +268,8 @@ function modelEdges() {
     for (let deg = 0; deg < 360; deg += step) {
       if (r > 20 && bnd(deg) < 1.6) continue;
       const a = (deg * Math.PI) / 180;
-      out.push({ x: r * Math.sin(a), y: r * Math.cos(a), nx: Math.sin(a), ny: Math.cos(a), f: RING, sign });
+      const rr = r + sign * w;
+      out.push({ x: rr * Math.sin(a), y: rr * Math.cos(a), nx: Math.sin(a), ny: Math.cos(a), f: RING, sign });
     }
   }
   // Drähte zwischen den Feldern: Normale zeigt im Uhrzeigersinn ins Feld k
@@ -273,15 +277,24 @@ function modelEdges() {
     const a = ((k * 18 - 9) * Math.PI) / 180;
     const darkK = k % 2 === 0;
     for (let r = 22; r <= 166; r += 4) {
-      if ([R.tripleIn, R.tripleOut, R.doubleIn].some((q) => Math.abs(r - q) < 2.5)) continue;
+      if ([R.tripleIn, R.tripleOut, R.doubleIn].some((q) => Math.abs(r - q) < 2.5 + w)) continue;
       const inRing = (r > R.tripleIn && r < R.tripleOut) || r > R.doubleIn;
-      out.push({ x: r * Math.sin(a), y: r * Math.cos(a), nx: Math.cos(a), ny: -Math.sin(a), f: inRing ? RG : LUM, sign: inRing ? (darkK ? 1 : -1) : (darkK ? -1 : 1) });
+      const nx = Math.cos(a), ny = -Math.sin(a), o = darkK ? w : -w;
+      out.push({ x: r * Math.sin(a) + o * nx, y: r * Math.cos(a) + o * ny, nx, ny, f: inRing ? RG : LUM, sign: inRing ? (darkK ? 1 : -1) : (darkK ? -1 : 1) });
     }
   }
   return out;
 }
 const EDGES = modelEdges();
 const RING_EDGES = EDGES.filter((m) => m.f === RING);
+// Halbe Drahtbreiten, die beim Einmessen ausprobiert werden (mm)
+const WIRES = [0, 0.5, 1, 1.5, 2.2];
+const edgeCache = new Map();
+function edgesFor(w, ringOnly = false) {
+  const key = w + (ringOnly ? 'r' : '');
+  if (!edgeCache.has(key)) { const e = modelEdges(w); edgeCache.set(key, ringOnly ? e.filter((m) => m.f === RING) : e); }
+  return edgeCache.get(key);
+}
 const rotH = (H, d) => mul(H, [Math.cos(d), -Math.sin(d), 0, Math.sin(d), Math.cos(d), 0, 0, 0, 1]);
 
 function searchEdges(img, H, range, edges = EDGES) {
@@ -312,7 +325,9 @@ function searchEdges(img, H, range, edges = EDGES) {
   return { src, dst };
 }
 
+// edges: Liste von Modellkanten oder eine Zahl = halbe Drahtbreite (mm) aus dem Einmessen
 export function refine(img, H, ranges = [14, 8, 4, 2.5, 2], edges = EDGES) {
+  if (typeof edges === 'number') edges = edgesFor(edges);
   img = normalizeLight(img);
   let found = { src: [], dst: [] };
   for (const range of ranges) {
@@ -420,7 +435,7 @@ export function autoCalibrate(img) {
   let best = null;
   for (const ring of rings) {
     const r = calibrateRing(img, ring);
-    if (r.ok && r.used > EDGES.length * 0.6) return r;
+    if (r.ok && r.used > EDGES.length * 0.8) return r;
     if (!best || (r.used || 0) > (best.used || 0) || (r.ok && !best.ok)) best = r;
   }
   return best;
@@ -439,7 +454,10 @@ function calibrateRing(img, ring) {
     const p0 = findRotation(img, mk);
     let rr = null;
     for (const scale of [1, 2]) {
-      rr = refine(img, mk(p0), [r0 * 1.6 * scale, r0 * scale, r0 * 0.6, 3, 2], RING_EDGES);
+      for (const w of WIRES) {
+        const t = refine(img, mk(p0), [r0 * 1.6 * scale, r0 * scale, r0 * 0.6, 3, 2], edgesFor(w, true));
+        if (t && (!rr || t.used > rr.used * 1.03 || (t.used >= rr.used * 0.97 && t.err < rr.err))) rr = t;
+      }
       if (rr && rr.used > RING_EDGES.length * 0.6) break;
     }
     let H1 = rr ? rr.H : mk(p0);
@@ -447,11 +465,15 @@ function calibrateRing(img, ring) {
     // (Das Farbmuster ist an der Achse 20-3 symmetrisch, deshalb extra prüfen.)
     if (jacDet(H1) > 0) H1 = mul(H1, [-1, 0, 0, 0, 1, 0, 0, 0, 1]);
     const d = findRotation(img, (x) => rotH(H1, x));
-    const res = refine(img, rotH(H1, d), [5, 3, 2, 1.6]);
+    let res = null;
+    for (const w of WIRES) {
+      const t = refine(img, rotH(H1, d), [5, 3, 2, 1.6], edgesFor(w));
+      if (t && (!res || t.used > res.used * 1.03 || (t.used >= res.used * 0.97 && t.err < res.err))) { res = t; res.w = w; }
+    }
     if (res && (!r || res.used > r.used)) { r = res; Hr = H1; mkH = mk; phi0 = p0; }
     if (r && r.used > EDGES.length * 0.6) break;
   }
   if (!r) return { ok: false, why: 'Zu wenige Kanten gefunden' };
-  const ok = r.used > EDGES.length * 0.5 && r.err < 1.2;
-  return { ok, Hr, H0: mkH(phi0), H: r.H, points: r.points, used: r.used, total: r.total, err: r.err, why: ok ? '' : 'Erkennung unsicher' };
+  const ok = r.used > EDGES.length * 0.65 && r.err < 1.2;
+  return { ok, Hr, H0: mkH(phi0), H: r.H, w: r.w, points: r.points, used: r.used, total: r.total, err: r.err, why: ok ? '' : 'Erkennung unsicher' };
 }
