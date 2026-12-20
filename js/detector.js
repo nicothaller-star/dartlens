@@ -2,7 +2,7 @@
 // Vergleicht jedes Bild mit einem Referenzbild der Scheibe. Wenn sich etwas ändert und dann
 // wieder ruhig ist, wird der neue Fleck untersucht: kleiner länglicher Fleck = Dart,
 // große Änderung (Hand) = Darts werden gezogen.
-import { apply, invert, cameraPosition } from './homography.js?v=3';
+import { apply, invert, cameraPosition } from './homography.js?v=4';
 
 export class Detector {
   // Hi2b: Homographie Bildpixel (Verarbeitungsgröße) -> Scheibe in mm

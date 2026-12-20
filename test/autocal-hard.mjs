@@ -12,8 +12,11 @@ const fx = {
   unscharf: (d) => blur(blur(d)),
   blass: (d) => { for (let i = 0; i < d.length; i += 4) { const g = (d[i] + d[i + 1] + d[i + 2]) / 3; for (let c = 0; c < 3; c++) d[i + c] = d[i + c] * 0.45 + g * 0.55 + 15; } return d; },
   hell: (d) => tint(d, [1.35, 1.35, 1.35]),
+  'dicke Drähte': (d) => d,
+  'blasser Doppel': (d) => d,
   'rotes Ding': (d) => box(box(d, 0.03, 0.05, 0.2, 0.5, [200, 30, 30]), 0.8, 0.6, 0.97, 0.95, [30, 140, 60]),
 };
+const look = { 'dicke Drähte': { wire: 1.6 }, 'blasser Doppel': { double: 0.45, wire: 1.2 } };
 function noisy(d, n) { let s = 7; for (let i = 0; i < d.length; i++) if (i % 4 < 3) { s = (s * 16807) % 2147483647; d[i] += (s / 2147483647 - 0.5) * 2 * n; } return d; }
 function blur(d) { const o = new Uint8ClampedArray(d); for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 2; x++) for (let c = 0; c < 3; c++) { let a = 0; for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) a += d[((y + j) * W + x + i) * 4 + c]; o[(y * W + x) * 4 + c] = a / 25; } return o; }
 function tint(d, k) { for (let i = 0; i < d.length; i += 4) for (let c = 0; c < 3; c++) d[i + c] = d[i + c] * k[c]; return d; }
@@ -22,7 +25,7 @@ const poses = [{ pos: [-260, -330, 360] }, { pos: [300, -200, 250], roll: -0.3 }
 let ok = 0, n = 0, tms = 0;
 for (const [name, f] of Object.entries(fx)) for (const c of poses) {
   const cam = makeCamera({ pos: c.pos, w: W, h: H, roll: c.roll || 0, fovLong: c.fov || 65 });
-  const rgba = f(render(cam, [], { ss: 1, noise: 4 }));
+  const rgba = f(render(cam, [], { ss: 1, noise: 4, ...(look[name] || {}) }));
   const t0 = Date.now();
   const r = autoCalibrate({ data: rgba, w: W, h: H });
   const ms = Date.now() - t0; tms += ms; n++;
